@@ -1,0 +1,47 @@
+; Strata Windows Installer (Inno Setup 6)
+; Build with: iscc.exe installer\strata.iss
+
+#define MyAppName "Strata"
+#define MyAppVersion "0.1.0"
+#define MyAppPublisher "Strata Contributors"
+#define MyAppURL "https://github.com/strata-ai/strata"
+
+[Setup]
+AppId={{8E5F2A7B-4C9D-4F1E-9B2A-7D6C3E1A5F04}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+DefaultDirName={localappdata}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+PrivilegesRequired=lowest
+OutputDir=..\dist
+OutputBaseFilename=StrataSetup-{#MyAppVersion}
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+DisableProgramGroupPage=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[Files]
+Source: "..\pyproject.toml"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\run_swarm.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\swarm_lm\*"; DestDir: "{app}\swarm_lm"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
+Source: "install_strata.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\install_strata.ps1"" -InstallDir ""{app}"" -SourceDir ""{app}"" -SkipLaunch"; StatusMsg: "Setting up isolated Python environment..."; Flags: runhidden waituntilterminated
+Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent

@@ -1,0 +1,37 @@
+# Python & Virtual Environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Test & Tooling Caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Model Weights & Runtime State
+.hf_cache/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.safetensors
+*.gguf
+*.bin
+
+# Desktop Profile & Local Secrets
+.strata_desktop_profile/
+.swarmlm_desktop_profile/
+.env
+.env.*
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

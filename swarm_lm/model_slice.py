@@ -1,0 +1,573 @@
+"""Splittable Transformer models (TinyDemoTransformer + lazy-safetensors HuggingFace CausalLM) with LRU/TTL KV-cache."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import math
+import time
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any, Generic, Protocol, TypeVar
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from swarm_lm.manifest import build_manifest
+from swarm_lm.protocol import LayerBlock, ModelManifest
+
+T = TypeVar("T")
+
+
+class SessionCacheManager(Generic[T]):
+    """LRU + TTL manager for per-session KV-caches on seed nodes."""
+
+    def __init__(self, max_sessions: int = 32, ttl_seconds: float = 300.0) -> None:
+        self.max_sessions = max_sessions
+        self.ttl_seconds = ttl_seconds
+        self._store: OrderedDict[str, tuple[T, float]] = OrderedDict()
+
+    def prune_expired(self, now: float | None = None) -> int:
+        now = now if now is not None else time.time()
+        expired = [
+            sid for sid, (_val, ts) in self._store.items() if (now - ts) > self.ttl_seconds
+        ]
+        for sid in expired:
+            del self._store[sid]
+        return len(expired)
+
+    def get(self, session_id: str, now: float | None = None) -> T | None:
+        now = now if now is not None else time.time()
+        self.prune_expired(now)
+        item = self._store.get(session_id)
+        if item is None:
+            return None
+        val, _ts = item
+        self._store.move_to_end(session_id)
+        self._store[session_id] = (val, now)
+        return val
+
+    def set(self, session_id: str, value: T, now: float | None = None) -> None:
+        now = now if now is not None else time.time()
+        self.prune_expired(now)
+        self._store[session_id] = (value, now)
+        self._store.move_to_end(session_id)
+        while len(self._store) > self.max_sessions:
+            self._store.popitem(last=False)
+
+    def pop(self, session_id: str) -> None:
+        self._store.pop(session_id, None)
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+
+class TinyCausalBlock(nn.Module):
+    """Single causal Transformer block supporting incremental KV-cache."""
+
+    def __init__(self, hidden_size: int = 128, num_heads: int = 4, ff_mult: int = 4) -> None:
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.num_heads = num_heads
+        self.head_dim = hidden_size // num_heads
+
+        self.ln1 = nn.LayerNorm(hidden_size)
+        self.qkv = nn.Linear(hidden_size, 3 * hidden_size, bias=False)
+        self.o_proj = nn.Linear(hidden_size, hidden_size, bias=False)
+
+        self.ln2 = nn.LayerNorm(hidden_size)
+        self.ff = nn.Sequential(
+            nn.Linear(hidden_size, hidden_size * ff_mult),
+            nn.GELU(),
+            nn.Linear(hidden_size * ff_mult, hidden_size),
+        )
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        bsz, seq_len, dim = x.shape
+        h = self.ln1(x)
+        qkv = self.qkv(h)
+        q, k, v = qkv.chunk(3, dim=-1)
+
+        q = q.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        k = k.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        v = v.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+
+        if past_kv is not None:
+            pk, pv = past_kv
+            k = torch.cat([pk, k], dim=2)
+            v = torch.cat([pv, v], dim=2)
+
+        new_kv = (k, v)
+        total_len = k.size(2)
+
+        scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.head_dim)
+        if seq_len > 1:
+            past_len = total_len - seq_len
+            mask = torch.triu(
+                torch.ones(seq_len, total_len, device=x.device, dtype=torch.bool),
+                diagonal=past_len + 1,
+            )
+            scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
+
+        attn = F.softmax(scores, dim=-1)
+        out = torch.matmul(attn, v)
+        out = out.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
+        x = x + self.o_proj(out)
+        x = x + self.ff(self.ln2(x))
+        return x, new_kv
+
+
+class TinyDemoTransformer(nn.Module):
+    """Deterministic 6-layer byte-level Transformer for instant local P2P testing."""
+
+    def __init__(
+        self,
+        vocab_size: int = 256,
+        hidden_size: int = 128,
+        num_layers: int = 6,
+        num_heads: int = 4,
+        max_seq_len: int = 512,
+        seed: int = 42,
+    ) -> None:
+        super().__init__()
+        self.vocab_size = vocab_size
+        self.hidden_size = hidden_size
+        self.num_layers = num_layers
+        self.max_seq_len = max_seq_len
+
+        gen = torch.Generator().manual_seed(seed)
+        self.embed_tokens = nn.Embedding(vocab_size, hidden_size)
+        self.pos_embed = nn.Embedding(max_seq_len, hidden_size)
+        self.layers = nn.ModuleList(
+            [TinyCausalBlock(hidden_size, num_heads) for _ in range(num_layers)]
+        )
+        self.final_norm = nn.LayerNorm(hidden_size)
+        self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
+
+        with torch.no_grad():
+            for p in self.parameters():
+                if p.dim() >= 2:
+                    p.copy_(torch.randn(p.shape, generator=gen) * 0.02)
+                else:
+                    p.zero_()
+            for m in self.modules():
+                if isinstance(m, nn.LayerNorm):
+                    m.weight.fill_(1.0)
+                    m.bias.zero_()
+
+        self.eval()
+
+    def build_manifest(self) -> ModelManifest:
+        edge_state = {
+            **{f"embed.{k}": v for k, v in self.embed_tokens.state_dict().items()},
+            **{f"pos.{k}": v for k, v in self.pos_embed.state_dict().items()},
+            **{f"norm.{k}": v for k, v in self.final_norm.state_dict().items()},
+            **{f"head.{k}": v for k, v in self.lm_head.state_dict().items()},
+        }
+        layer_states = [layer.state_dict() for layer in self.layers]
+        return build_manifest(
+            name="TinyDemo-6L-Byte",
+            architecture="dense_transformer",
+            hidden_size=self.hidden_size,
+            vocab_size=self.vocab_size,
+            edge_state=edge_state,
+            layer_states=layer_states,
+        )
+
+    @torch.no_grad()
+    def full_forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        seq_len = input_ids.size(1)
+        pos = torch.arange(0, seq_len, device=input_ids.device).unsqueeze(0)
+        x = self.embed_tokens(input_ids) + self.pos_embed(pos)
+        for layer in self.layers:
+            x, _ = layer(x, past_kv=None)
+        return self.lm_head(self.final_norm(x))
+
+
+class EdgeModelInterface(Protocol):
+    manifest: ModelManifest
+    tensor_dtype: str
+
+    def encode(self, text: str) -> list[int]: ...
+    def encode_messages(self, messages: list[dict[str, str]]) -> list[int]: ...
+    def decode(self, token_ids: list[int]) -> str: ...
+    def embed(self, token_ids: list[int], start_pos: int) -> torch.Tensor: ...
+    def project_logits(self, hidden: torch.Tensor) -> torch.Tensor: ...
+
+
+class TinyEdgeModel:
+    """Client-local edge layers (tokenization + embeddings + lm_head)."""
+
+    def __init__(self, device: str = "cpu", seed: int = 42, tensor_dtype: str = "float32") -> None:
+        self.device = device
+        self.tensor_dtype = tensor_dtype
+        base = TinyDemoTransformer(seed=seed).to(device)
+        self.manifest = base.build_manifest()
+        self.embed_tokens = base.embed_tokens
+        self.pos_embed = base.pos_embed
+        self.final_norm = base.final_norm
+        self.lm_head = base.lm_head
+        self.max_seq_len = base.max_seq_len
+
+    def encode(self, text: str) -> list[int]:
+        raw = text.encode("utf-8")
+        return list(raw) if raw else [32]
+
+    def encode_messages(self, messages: list[dict[str, str]]) -> list[int]:
+        joined = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
+        return self.encode(joined)
+
+    def decode(self, token_ids: list[int]) -> str:
+        valid = bytes([t % 256 for t in token_ids])
+        return valid.decode("utf-8", errors="replace")
+
+    @torch.no_grad()
+    def embed(self, token_ids: list[int], start_pos: int) -> torch.Tensor:
+        ids = torch.tensor([token_ids], dtype=torch.long, device=self.device)
+        positions = torch.arange(start_pos, start_pos + len(token_ids), device=self.device) % self.max_seq_len
+        return self.embed_tokens(ids) + self.pos_embed(positions.unsqueeze(0))
+
+    @torch.no_grad()
+    def project_logits(self, hidden: torch.Tensor) -> torch.Tensor:
+        return self.lm_head(self.final_norm(hidden.to(self.device, dtype=torch.float32)))
+
+
+class TinyLayerSlice:
+    """Seed-local subset of TinyDemoTransformer layers [start, end) with LRU/TTL KV-cache."""
+
+    def __init__(
+        self,
+        layer_start: int,
+        layer_end: int,
+        device: str = "cpu",
+        seed: int = 42,
+        max_sessions: int = 32,
+        ttl_seconds: float = 300.0,
+    ) -> None:
+        self.device = device
+        self.param_dtype = torch.float32
+        self.layer_start = layer_start
+        self.layer_end = layer_end
+        base = TinyDemoTransformer(seed=seed).to(device)
+        self.manifest = base.build_manifest()
+        self.layers = nn.ModuleList(list(base.layers)[layer_start:layer_end]).to(device)
+        self.layers.eval()
+        self._kv_cache: SessionCacheManager[list[tuple[torch.Tensor, torch.Tensor] | None]] = (
+            SessionCacheManager(max_sessions=max_sessions, ttl_seconds=ttl_seconds)
+        )
+
+    def clear_session(self, session_id: str) -> None:
+        self._kv_cache.pop(session_id)
+
+    @torch.no_grad()
+    def forward(
+        self,
+        hidden: torch.Tensor,
+        session_id: str,
+        start_pos: int,
+        is_prefill: bool = False,
+    ) -> torch.Tensor:
+        x = hidden.to(device=self.device, dtype=self.param_dtype)
+        past_list = None if is_prefill else self._kv_cache.get(session_id)
+        if past_list is None:
+            past_list = [None] * len(self.layers)
+
+        new_list: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+        for idx, layer in enumerate(self.layers):
+            x, new_kv = layer(x, past_kv=past_list[idx])
+            new_list.append(new_kv)
+
+        self._kv_cache.set(session_id, new_list)
+        return x
+
+
+# ---------------------------------------------------------------------------
+# Lazy Safetensors HuggingFace Loader (loads ONLY requested layers into RAM!)
+# ---------------------------------------------------------------------------
+
+def _resolve_safetensors_map(local_dir: Path) -> dict[str, Path] | None:
+    """Return mapping of tensor_name -> safetensors file path, or None if not safetensors."""
+    index_file = local_dir / "model.safetensors.index.json"
+    if index_file.exists():
+        data = json.loads(index_file.read_text(encoding="utf-8"))
+        weight_map = data.get("weight_map", {})
+        return {k: local_dir / v for k, v in weight_map.items()}
+
+    single_file = local_dir / "model.safetensors"
+    if single_file.exists():
+        from safetensors import safe_open
+
+        with safe_open(str(single_file), framework="pt", device="cpu") as f:
+            return {k: single_file for k in f.keys()}
+
+    return None
+
+
+def _build_lightweight_hf_manifest(model_name: str, config: Any, local_dir: Path) -> ModelManifest:
+    """Build deterministic ModelManifest from HF config without loading full model weights into RAM."""
+    num_layers = int(config.num_hidden_layers)
+    hidden_size = int(config.hidden_size)
+    vocab_size = int(config.vocab_size)
+    cfg_digest = hashlib.sha256(f"{model_name}:{config.to_json_string()}".encode("utf-8")).hexdigest()
+    blocks = [
+        LayerBlock(
+            index=i,
+            sha256=hashlib.sha256(f"{cfg_digest}:layer:{i}".encode("utf-8")).hexdigest(),
+            size_bytes=0,
+        )
+        for i in range(num_layers)
+    ]
+    return ModelManifest(
+        model_id=f"aimodel:{cfg_digest[:16]}",
+        name=model_name,
+        architecture=getattr(config, "model_type", "hf_causal_lm"),
+        num_layers=num_layers,
+        hidden_size=hidden_size,
+        vocab_size=vocab_size,
+        edge_sha256=hashlib.sha256(f"{cfg_digest}:edge".encode("utf-8")).hexdigest(),
+        blocks=blocks,
+    )
+
+
+def _load_keys_from_safetensors(
+    weight_map: dict[str, Path],
+    needed_keys: list[str],
+    device: str,
+    dtype: torch.dtype,
+) -> dict[str, torch.Tensor]:
+    from safetensors import safe_open
+
+    by_file: dict[Path, list[str]] = {}
+    for k in needed_keys:
+        if k in weight_map:
+            by_file.setdefault(weight_map[k], []).append(k)
+
+    loaded: dict[str, torch.Tensor] = {}
+    for path, keys in by_file.items():
+        with safe_open(str(path), framework="pt", device="cpu") as f:
+            for k in keys:
+                loaded[k] = f.get_tensor(k).to(device=device, dtype=dtype)
+    return loaded
+
+
+class HFEdgeModel:
+    """Client-local edge layers for any HuggingFace CausalLM (lazy safetensors load)."""
+
+    def __init__(
+        self,
+        model_name: str = "HuggingFaceTB/SmolLM2-135M-Instruct",
+        device: str = "cpu",
+        tensor_dtype: str = "int8",
+    ) -> None:
+        from huggingface_hub import snapshot_download
+        from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+
+        self.device = device
+        self.param_dtype = torch.float16 if device != "cpu" else torch.float32
+        self.tensor_dtype = tensor_dtype
+
+        local_dir = Path(snapshot_download(repo_id=model_name))
+        config = AutoConfig.from_pretrained(local_dir)
+        self.tokenizer = AutoTokenizer.from_pretrained(local_dir)
+        self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)
+
+        weight_map = _resolve_safetensors_map(local_dir)
+        if weight_map is not None:
+            with torch.device("meta"):
+                skeleton = AutoModelForCausalLM.from_config(config)
+
+            self.embed_tokens = skeleton.model.embed_tokens
+            self.norm = skeleton.model.norm
+            self.lm_head = skeleton.lm_head
+
+            edge_keys = [
+                k
+                for k in weight_map
+                if k.startswith("model.embed_tokens.")
+                or k.startswith("model.norm.")
+                or k.startswith("lm_head.")
+            ]
+            tensors = _load_keys_from_safetensors(weight_map, edge_keys, device, self.param_dtype)
+
+            embed_sd = {k.removeprefix("model.embed_tokens."): v for k, v in tensors.items() if k.startswith("model.embed_tokens.")}
+            norm_sd = {k.removeprefix("model.norm."): v for k, v in tensors.items() if k.startswith("model.norm.")}
+            head_sd = {k.removeprefix("lm_head."): v for k, v in tensors.items() if k.startswith("lm_head.")}
+
+            self.embed_tokens.load_state_dict(embed_sd, assign=True)
+            self.norm.load_state_dict(norm_sd, assign=True)
+            if head_sd:
+                self.lm_head.load_state_dict(head_sd, assign=True)
+            elif "weight" in embed_sd:
+                # Tied embeddings (SmolLM2, Qwen2.5, etc.)
+                self.lm_head.load_state_dict({"weight": embed_sd["weight"]}, assign=True)
+            del skeleton
+        else:
+            full = AutoModelForCausalLM.from_pretrained(local_dir, dtype=self.param_dtype)
+            full.eval()
+            self.embed_tokens = full.model.embed_tokens.to(device)
+            self.norm = full.model.norm.to(device)
+            self.lm_head = full.lm_head.to(device)
+            del full
+
+        self.embed_tokens.eval()
+        self.norm.eval()
+        self.lm_head.eval()
+
+    def _extract_ids(self, out: Any) -> list[int]:
+        if hasattr(out, "input_ids"):
+            out = out.input_ids
+        elif isinstance(out, dict) and "input_ids" in out:
+            out = out["input_ids"]
+        if out and isinstance(out[0], list):
+            out = out[0]
+        return [int(x) for x in out]
+
+    def encode(self, text: str) -> list[int]:
+        return self.encode_messages([{"role": "user", "content": text}])
+
+    def encode_messages(self, messages: list[dict[str, str]]) -> list[int]:
+        if getattr(self.tokenizer, "chat_template", None):
+            out = self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=True,
+                add_generation_prompt=True,
+            )
+            return self._extract_ids(out)
+        joined = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
+        return self.tokenizer.encode(joined, add_special_tokens=True)
+
+    @property
+    def eos_token_id(self) -> int | None:
+        return getattr(self.tokenizer, "eos_token_id", None)
+
+    def decode(self, token_ids: list[int]) -> str:
+        return self.tokenizer.decode(token_ids, skip_special_tokens=True)
+
+    @torch.no_grad()
+    def embed(self, token_ids: list[int], start_pos: int) -> torch.Tensor:
+        ids = torch.tensor([token_ids], dtype=torch.long, device=self.device)
+        return self.embed_tokens(ids)
+
+    @torch.no_grad()
+    def project_logits(self, hidden: torch.Tensor) -> torch.Tensor:
+        return self.lm_head(self.norm(hidden.to(device=self.device, dtype=self.param_dtype)))
+
+
+class HFLayerSlice:
+    """Seed-local subset of HuggingFace CausalLM decoder layers [start, end) with lazy safetensors load & LRU/TTL KV-cache."""
+
+    def __init__(
+        self,
+        model_name: str,
+        layer_start: int,
+        layer_end: int,
+        device: str = "cpu",
+        max_sessions: int = 32,
+        ttl_seconds: float = 300.0,
+    ) -> None:
+        from huggingface_hub import snapshot_download
+        from transformers import AutoConfig, AutoModelForCausalLM
+
+        self.device = device
+        self.param_dtype = torch.float16 if device != "cpu" else torch.float32
+        self.layer_start = layer_start
+        self.layer_end = layer_end
+
+        local_dir = Path(snapshot_download(repo_id=model_name))
+        config = AutoConfig.from_pretrained(local_dir)
+        self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)
+
+        weight_map = _resolve_safetensors_map(local_dir)
+        if weight_map is not None:
+            with torch.device("meta"):
+                skeleton = AutoModelForCausalLM.from_config(config)
+
+            rotary_cls = type(skeleton.model.rotary_emb) if hasattr(skeleton.model, "rotary_emb") else None
+            if rotary_cls is not None:
+                try:
+                    self.rotary_emb = rotary_cls(config=config, device=device)
+                except TypeError:
+                    self.rotary_emb = rotary_cls(config=config).to(device)
+            else:
+                self.rotary_emb = None
+
+            selected = nn.ModuleList(list(skeleton.model.layers)[layer_start:layer_end])
+            needed_keys: list[str] = []
+            for global_idx in range(layer_start, layer_end):
+                prefix = f"model.layers.{global_idx}."
+                needed_keys.extend([k for k in weight_map if k.startswith(prefix)])
+
+            tensors = _load_keys_from_safetensors(weight_map, needed_keys, device, self.param_dtype)
+            for local_idx, global_idx in enumerate(range(layer_start, layer_end)):
+                prefix = f"model.layers.{global_idx}."
+                layer_sd = {k.removeprefix(prefix): v for k, v in tensors.items() if k.startswith(prefix)}
+                selected[local_idx].load_state_dict(layer_sd, assign=True)
+                if hasattr(selected[local_idx], "self_attn") and hasattr(selected[local_idx].self_attn, "layer_idx"):
+                    selected[local_idx].self_attn.layer_idx = local_idx
+
+            self.layers = selected
+            del skeleton
+        else:
+            full = AutoModelForCausalLM.from_pretrained(local_dir, dtype=self.param_dtype)
+            full.eval()
+            self.rotary_emb = getattr(full.model, "rotary_emb", None)
+            if self.rotary_emb is not None:
+                self.rotary_emb = self.rotary_emb.to(device)
+            self.layers = nn.ModuleList(list(full.model.layers)[layer_start:layer_end]).to(device)
+            for idx, layer in enumerate(self.layers):
+                if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
+                    layer.self_attn.layer_idx = idx
+            del full
+
+        self.layers.eval()
+        self._caches: SessionCacheManager[Any] = SessionCacheManager(
+            max_sessions=max_sessions, ttl_seconds=ttl_seconds
+        )
+
+    def clear_session(self, session_id: str) -> None:
+        self._caches.pop(session_id)
+
+    @torch.no_grad()
+    def forward(
+        self,
+        hidden: torch.Tensor,
+        session_id: str,
+        start_pos: int,
+        is_prefill: bool = False,
+    ) -> torch.Tensor:
+        from transformers.cache_utils import DynamicCache
+
+        x = hidden.to(device=self.device, dtype=self.param_dtype)
+        seq_len = x.size(1)
+        cache = None if is_prefill else self._caches.get(session_id)
+        if cache is None:
+            cache = DynamicCache()
+            self._caches.set(session_id, cache)
+
+        position_ids = torch.arange(start_pos, start_pos + seq_len, device=self.device).unsqueeze(0)
+        position_embeddings = self.rotary_emb(x, position_ids) if self.rotary_emb is not None else None
+
+        for layer in self.layers:
+            params = inspect.signature(layer.forward).parameters
+            kwargs: dict[str, object] = {
+                "position_ids": position_ids,
+                "use_cache": True,
+            }
+            if "cache" in params:
+                kwargs["cache"] = cache
+            elif "past_key_values" in params:
+                kwargs["past_key_values"] = cache
+            else:
+                kwargs["past_key_value"] = cache
+
+            if position_embeddings is not None and "position_embeddings" in params:
+                kwargs["position_embeddings"] = position_embeddings
+            out = layer(x, **kwargs)
+            x = out[0] if isinstance(out, tuple) else out
+        return x

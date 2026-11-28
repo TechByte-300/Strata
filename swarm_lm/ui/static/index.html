@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Strata</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="desktop-app">
+    <!-- TOP: Chrome-style Network Tabs -->
+    <header class="tabbar">
+      <div class="tabbar-left">
+        <div id="server-tabs" class="server-tabs"></div>
+        <button id="btn-open-server-modal" class="tab-add-btn" title="Add network or create zero-server P2P room">+</button>
+      </div>
+      <div class="tabbar-right">
+        <span id="server-meta" class="meta-pill mono">Connecting...</span>
+      </div>
+    </header>
+    <div class="tab-bridge"></div>
+
+    <!-- BODY: Single Clean Left Sidebar + Main Workspace -->
+    <div class="app-body">
+      <!-- LEFT SIDEBAR -->
+      <aside class="left-sidebar">
+        <div class="sb-net-card">
+          <div class="sb-net-top">
+            <span id="sb-net-name" class="sb-net-name">Main Swarm</span>
+            <span id="mode-badge" class="badge">v1.0</span>
+          </div>
+          <button id="btn-copy-invite" class="btn secondary xs" style="width:100%;margin-top:8px;" data-i18n="invite">Invite</button>
+        </div>
+
+        <nav class="side-nav">
+          <div class="side-section-label" data-i18n="sec_workspace">Workspace</div>
+          <button class="side-item active" data-tab="lobby">
+            <span class="side-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+              <span data-i18n="nav_models">Models</span>
+            </span>
+            <span id="badge-waiting" class="pill-count">0</span>
+          </button>
+
+          <button class="side-item" data-tab="chat" id="nav-chat-btn">
+            <span class="side-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span data-i18n="nav_chat">Chat</span>
+            </span>
+            <span id="chat-chevron" class="chevron-icon">▾</span>
+          </button>
+
+          <!-- Collapsible New chat + Antigravity-style Projects under Chat -->
+          <div id="chat-submenu" class="side-chat-submenu">
+            <button id="btn-new-chat" class="sub-new-chat-btn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              <span data-i18n="new_chat">New chat</span>
+            </button>
+            <div class="sub-projects-header">
+              <span data-i18n="projects">Projects</span>
+              <div class="sub-projects-icons">
+                <button id="btn-filter-projects" class="sub-ghost-icon" title="Expand / collapse projects">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10.5" y1="17" x2="13.5" y2="17"/></svg>
+                </button>
+                <button id="btn-new-project" class="sub-ghost-icon" title="New project">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                </button>
+              </div>
+            </div>
+            <div id="chat-threads-list" class="sub-threads-list"></div>
+          </div>
+
+          <div class="side-section-label" style="margin-top:14px;" data-i18n="sec_extensions">Extensions</div>
+          <button class="side-item" data-tab="skills">
+            <span class="side-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span data-i18n="nav_skills">Skills</span>
+            </span>
+            <span id="badge-skills-count" class="nav-meta">0 on</span>
+          </button>
+
+          <button class="side-item" data-tab="plugins">
+            <span class="side-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+              <span data-i18n="nav_plugins">Plugins</span>
+            </span>
+            <span id="badge-plugins-count" class="nav-meta">3 on</span>
+          </button>
+
+          <div class="side-section-label" style="margin-top:14px;" data-i18n="sec_system">Node</div>
+          <button class="side-item" data-tab="seeding">
+            <span class="side-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+              <span data-i18n="nav_node">My Node</span>
+            </span>
+            <span id="badge-seeds-online" class="nav-meta">0/0</span>
+          </button>
+        </nav>
+
+        <!-- Sidebar Bottom Controls: Status + Language + Settings -->
+        <div class="side-footer">
+          <div class="side-status-line mono">
+            <span id="sb-dot" class="tab-dot online"></span>
+            <span id="sb-node" class="truncate">Node ready</span>
+          </div>
+          <div id="sb-quota" class="side-quota-line mono">Quota: 0 cr</div>
+          <div class="side-footer-actions">
+            <button id="btn-open-settings" class="btn secondary xs" style="flex:1;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+              <span data-i18n="settings">Settings</span>
+            </button>
+            <button id="btn-lang-quick" class="btn ghost xs mono" title="Switch language / Сменить язык">EN</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- MAIN WORKSPACE -->
+      <main class="workspace">
+        <div id="offline-banner" class="offline-banner hidden">
+          <span id="offline-banner-text">Unable to reach selected network.</span>
+          <button id="btn-retry-status" class="btn secondary xs">Retry</button>
+        </div>
+
+        <!-- TAB 1: MODELS -->
+        <section id="tab-lobby" class="panel active">
+          <div class="container">
+            <div class="summary-strip">
+              <div class="summary-item">
+                <span class="summary-label">Peers online</span>
+                <strong id="sum-peers" class="summary-val mono">0</strong>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Ready models</span>
+                <strong id="sum-ready" class="summary-val mono">0</strong>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Waiting for peers</span>
+                <strong id="sum-waiting" class="summary-val mono">0</strong>
+              </div>
+            </div>
+
+            <div class="panel-header">
+              <div>
+                <h2>Models in this network</h2>
+                <p class="subtitle">Pick a ready model to chat or help launch a waiting one.</p>
+              </div>
+              <div class="header-actions">
+                <div class="filter-bar">
+                  <button class="filter-pill active" data-filter="all">All</button>
+                  <button class="filter-pill" data-filter="ready">Ready</button>
+                  <button class="filter-pill" data-filter="waiting">Waiting</button>
+                </div>
+                <button id="btn-open-announce-modal" class="btn primary">+ Launch model</button>
+              </div>
+            </div>
+
+            <div id="lobby-list" class="card-stack"></div>
+          </div>
+        </section>
+
+        <!-- TAB 2: FULL-WIDTH CHAT (Projects & Threads live under Chat in left sidebar) -->
+        <section id="tab-chat" class="panel chat-panel">
+          <div class="chat-topbar">
+            <div class="chat-title-stack">
+              <div class="chat-title-line">
+                <h2 id="chat-thread-title" class="chat-proj-heading">Architecture notes</h2>
+                <button type="button" id="btn-chat-proj-menu" class="sub-ghost-icon" title="Chat &amp; project actions">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+                </button>
+              </div>
+              <div class="chat-proj-sub" id="chat-proj-sub">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+                <span id="chat-proj-title">swarm-lm</span>
+              </div>
+              <span id="chat-active-model-name" class="hidden">Active Model</span>
+              <span id="badge-chat-model" class="hidden">model</span>
+            </div>
+            <div class="chat-head-actions">
+              <span id="chain-metrics" class="chat-meta">Private · ready</span>
+              <select id="sel-chat-model" class="model-select" title="Active model">
+                <option value="active" id="chat-active-model-opt">Active Model</option>
+              </select>
+              <button id="btn-toggle-chat-opts" class="btn ghost xs">Parameters</button>
+            </div>
+          </div>
+
+          <div id="chat-options-drawer" class="chat-options-drawer hidden">
+            <div class="drawer-inner">
+              <div class="chain-row">
+                <span class="muted">Route:</span>
+                <div id="chain-nodes" class="chain-nodes">Will build on first message</div>
+              </div>
+              <div class="control-row">
+                <label class="chk"><input type="checkbox" id="chk-tee" /> TEE only</label>
+                <label class="chk"><input type="checkbox" id="chk-spot" checked /> Spot-Check</label>
+                <label class="field-inline">Dtype
+                  <select id="sel-dtype">
+                    <option value="int8" selected>INT8</option>
+                    <option value="float16">FP16</option>
+                    <option value="float32">FP32</option>
+                  </select>
+                </label>
+                <label class="field-inline">Tokens <input type="number" id="num-tokens" value="64" min="4" max="256" /></label>
+                <label class="field-inline">Temp <input type="number" id="num-temp" value="0.7" min="0" max="2" step="0.1" /></label>
+                <label class="field-inline">Rep.Pen <input type="number" id="num-rep" value="1.15" min="1.0" max="2.0" step="0.05" /></label>
+              </div>
+            </div>
+          </div>
+
+          <div id="chat-log" class="chat-log">
+            <div id="chat-empty-state" class="chat-empty">
+              <div class="empty-badge mono" id="chat-empty-project-badge">SwarmLM Core</div>
+              <div class="empty-title">Private Distributed Chat</div>
+              <p class="subtitle">Prompts and responses stay on your PC. Network peers only process encrypted intermediate layers.</p>
+              <div class="prompt-suggestions">
+                <button class="suggestion-btn" data-suggest="Explain simply how distributed LLM inference works.">How does distributed AI work?</button>
+                <button class="suggestion-btn" data-suggest="Write a short Python script to ping a list of hosts.">Python ping script</button>
+                <button class="suggestion-btn" data-suggest="Create a 4-week study plan to learn Rust.">4-week Rust plan</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Refined Floating Composer -->
+          <div class="chat-composer-wrap">
+            <div class="composer-card">
+              <div id="chat-attachments" class="composer-attachments hidden"></div>
+              <input type="file" id="file-attach-input" class="hidden" multiple />
+              <textarea id="prompt-input" rows="1" placeholder="Ask anything..."></textarea>
+              <div class="composer-toolbar">
+                <div class="composer-left" style="position:relative;">
+                  <button type="button" id="btn-attach-ctx" class="composer-icon-btn" title="Attach local file">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                  </button>
+                  <button type="button" id="btn-perm-selector" class="perm-trigger-btn" title="Local Permissions">
+                    <span id="perm-trigger-icon" class="perm-icon-slot"></span>
+                    <span id="perm-trigger-label">Auto</span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7;"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div id="perm-popover" class="perm-popover hidden">
+                    <div class="perm-popover-title">Local Permissions</div>
+                    <div id="perm-options-list" class="perm-options-list"></div>
+                  </div>
+                </div>
+                <div class="composer-right">
+                  <button type="button" id="btn-send" class="send-icon-btn" title="Send">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: SKILLS -->
+        <section id="tab-skills" class="panel">
+          <div class="container">
+            <div class="panel-header">
+              <div>
+                <h2>Chat Skills</h2>
+                <p class="subtitle">Toggle response styles in one click. Stored locally on your PC only.</p>
+              </div>
+              <div class="header-actions">
+                <button id="btn-open-skill-modal" class="btn primary">+ New skill</button>
+              </div>
+            </div>
+            <div id="skills-grid" class="skills-grid"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: PLUGINS -->
+        <section id="tab-plugins" class="panel">
+          <div class="container">
+            <div class="panel-header">
+              <div>
+                <h2 data-i18n="plugins_title">Plugins &amp; Integrations</h2>
+                <p class="subtitle" data-i18n="plugins_sub">Extend your local desktop client with P2P discovery, local API, and tools.</p>
+              </div>
+            </div>
+            <div id="plugins-grid" class="skills-grid"></div>
+          </div>
+        </section>
+
+        <!-- TAB 5: MY NODE -->
+        <section id="tab-seeding" class="panel">
+          <div class="container">
+            <div class="panel-header">
+              <div>
+                <h2>My Node &amp; Contribution</h2>
+                <p class="subtitle">Share spare resources and earn quotas for steady uptime.</p>
+              </div>
+            </div>
+
+            <div class="summary-strip">
+              <div class="summary-item">
+                <span class="summary-label">Nodes online</span>
+                <strong id="node-sum-online" class="summary-val mono">0 / 0</strong>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Total quota</span>
+                <strong id="node-sum-credits" class="summary-val mono">0 cr</strong>
+              </div>
+              <div class="summary-item">
+                <span class="summary-label">Spot-Checks</span>
+                <strong id="node-sum-audits" class="summary-val mono">0</strong>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Resource Limits</h3>
+              <div class="grid-2">
+                <div class="slider-group">
+                  <div class="slider-label">
+                    <span>GPU / CPU Power Limit</span>
+                    <strong id="lbl-power" class="mono">10%</strong>
+                  </div>
+                  <input type="range" id="rng-power" min="5" max="100" step="5" value="10" />
+                </div>
+                <div class="slider-group">
+                  <div class="slider-label">
+                    <span>Simulated Latency (test)</span>
+                    <strong id="lbl-latency" class="mono">20 ms</strong>
+                  </div>
+                  <input type="range" id="rng-latency" min="0" max="150" step="5" value="20" />
+                </div>
+              </div>
+              <button id="btn-apply-limits" class="btn primary">Apply</button>
+            </div>
+
+            <div class="card table-card">
+              <h3>Network Peers</h3>
+              <div class="table-wrap">
+                <table class="seed-table">
+                  <thead>
+                    <tr>
+                      <th>Node</th>
+                      <th>Layers</th>
+                      <th>Ping</th>
+                      <th>Uptime</th>
+                      <th>Quota</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="seeds-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <details class="dev-details">
+              <summary>Developer &amp; Chaos Testing Tools</summary>
+              <div class="dev-body">
+                <div class="dev-actions">
+                  <button id="btn-chaos" class="btn danger-outline xs">Chaos: kill middle seed</button>
+                  <button id="btn-revive" class="btn secondary xs">Revive all seeds</button>
+                </div>
+                <div class="grid-2" style="margin-top:12px;">
+                  <div class="card">
+                    <h3>Seed Controls</h3>
+                    <div id="dev-seeds-controls" class="dev-seed-list"></div>
+                  </div>
+                  <div class="card">
+                    <h3>Spot-Check Audit Log</h3>
+                    <div id="audit-log" class="audit-list">No audits recorded yet.</div>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: Spacious Blurred Settings -->
+  <div id="modal-settings" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal modal-settings-lg">
+      <div class="modal-header">
+        <h3 data-i18n="settings">Settings</h3>
+        <button class="close-btn-lg" data-close-modal="modal-settings" title="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="settings-layout">
+        <aside class="settings-nav">
+          <button class="settings-nav-btn active" data-settings-sec="general">General</button>
+          <button class="settings-nav-btn" data-settings-sec="resources">Resources</button>
+          <button class="settings-nav-btn" data-settings-sec="security">Privacy &amp; Safety</button>
+          <button class="settings-nav-btn" data-settings-sec="inference">Network &amp; P2P</button>
+          <button class="settings-nav-btn" data-settings-sec="api">Local API</button>
+        </aside>
+        <div class="settings-content">
+          <div id="set-sec-general" class="settings-section active">
+            <h4 data-i18n="set_general_title">Profile &amp; System</h4>
+            <label class="field">
+              <span data-i18n="set_lang_label">Language</span>
+              <select id="set-lang">
+                <option value="en">English (Default)</option>
+                <option value="ru">Русский</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="set_nick_label">Display name in lobby</span>
+              <input type="text" id="set-nickname" value="@you" />
+            </label>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Minimize to system tray on close</div>
+                <div class="setting-desc">Maintains continuous uptime for the 2.0x quota multiplier</div>
+              </div>
+              <input type="checkbox" id="set-tray" checked />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Launch on Windows startup</div>
+                <div class="setting-desc">Quiet background start using daytime resource limits</div>
+              </div>
+              <input type="checkbox" id="set-autostart" />
+            </div>
+            <div class="info-box">Weights cache directory: <code>C:\Projects\swarm-lm\.hf_cache</code></div>
+          </div>
+
+          <div id="set-sec-resources" class="settings-section">
+            <h4>Resources &amp; Seeding Schedule</h4>
+            <label class="field">
+              <span>Compute device</span>
+              <select id="set-device">
+                <option value="auto">Auto (CUDA / CPU)</option>
+                <option value="cuda">GPU only (CUDA)</option>
+                <option value="cpu">CPU only</option>
+              </select>
+            </label>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Memory limit (VRAM / RAM)</div>
+                <div class="setting-desc">Maximum memory allocated for model layers</div>
+              </div>
+              <div class="inline-range">
+                <input type="range" id="set-vram" min="2" max="24" step="2" value="4" />
+                <span id="set-vram-val" class="mono">4 GB</span>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Load schedule</div>
+                <div class="setting-desc">Quiet background by day, higher throughput overnight</div>
+              </div>
+              <select id="set-schedule">
+                <option value="auto">Auto (Day 15% / Night 80%)</option>
+                <option value="bg">Background only (10%)</option>
+                <option value="max">Maximum (80%)</option>
+                <option value="paused">Paused</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Auto-pick scarce layers (--layers auto)</div>
+                <div class="setting-desc">Prioritize scarce layers for the 1.5x scarcity bonus</div>
+              </div>
+              <input type="checkbox" id="set-auto-slice" checked />
+            </div>
+          </div>
+
+          <div id="set-sec-security" class="settings-section">
+            <h4>Privacy &amp; Model Safety</h4>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Safe formats only (safetensors / GGUF)</div>
+                <div class="setting-desc">Executable pickle files and trust_remote_code are blocked</div>
+              </div>
+              <input type="checkbox" checked disabled />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Rotate onion route per chat</div>
+                <div class="setting-desc">Reduces cross-session correlation across peers</div>
+              </div>
+              <input type="checkbox" id="set-rotate-chain" checked />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Require TEE enclaves by default</div>
+                <div class="setting-desc">Route only through hardware-attested confidential nodes</div>
+              </div>
+              <input type="checkbox" id="set-default-tee" />
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Hide unverified models in lobby</div>
+                <div class="setting-desc">Show only models with verified SHA-256 manifests</div>
+              </div>
+              <input type="checkbox" id="set-verified-only" />
+            </div>
+          </div>
+
+          <div id="set-sec-inference" class="settings-section">
+            <h4>Zero-Server P2P &amp; Generation Defaults</h4>
+            <div class="grid-2">
+              <label class="field">
+                <span>Activation compression</span>
+                <select id="set-dtype">
+                  <option value="int8">INT8 (recommended)</option>
+                  <option value="float16">FP16</option>
+                  <option value="float32">FP32</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Hot-swap failover timeout</span>
+                <select id="set-failover-ms">
+                  <option value="500">500 ms</option>
+                  <option value="1000" selected>1000 ms</option>
+                  <option value="2000">2000 ms</option>
+                </select>
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Default temperature</span>
+                <input type="number" id="set-temp" value="0.7" min="0" max="2" step="0.1" />
+              </label>
+              <label class="field">
+                <span>Repetition penalty</span>
+                <input type="number" id="set-rep" value="1.15" min="1.0" max="2.0" step="0.05" />
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Zero-server P2P (Google STUN + Mainline DHT)</div>
+                <div class="setting-desc">NAT traversal via stun.l.google.com:19302 &amp; BitTorrent DHT</div>
+              </div>
+              <input type="checkbox" id="set-dht" checked />
+            </div>
+            <div class="info-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span id="p2p-probe-status">Probe external IP:port via Google STUN &amp; DHT</span>
+                <button type="button" id="btn-probe-p2p" class="btn secondary xs">Run Probe</button>
+              </div>
+              <code id="p2p-probe-detail" class="hidden"></code>
+            </div>
+          </div>
+
+          <div id="set-sec-api" class="settings-section">
+            <h4>Local OpenAI-Compatible API</h4>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">Local API server active</div>
+                <div class="setting-desc">Connect Cursor, VS Code, or Python scripts to your swarm</div>
+              </div>
+              <span class="status-badge ready">Enabled</span>
+            </div>
+            <div class="info-box">Base URL:<code id="set-api-url">http://127.0.0.1:8080/v1</code></div>
+            <button type="button" id="btn-copy-api-url" class="btn secondary xs" style="align-self:flex-start;">Copy Base URL</button>
+          </div>
+        </div>
+      </div>
+      <div class="settings-footer">
+        <button type="button" id="btn-reset-settings" class="btn ghost xs">Reset defaults</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn secondary" data-close-modal="modal-settings">Cancel</button>
+          <button type="button" id="btn-save-settings" class="btn primary">Save Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Add / Create Network -->
+  <div id="modal-server" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>New Network Tab</h3>
+        <button class="close-btn-lg" data-close-modal="modal-server" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-tabs">
+        <button id="srv-tab-join" class="modal-tab active">Join by link</button>
+        <button id="srv-tab-create" class="modal-tab">Create P2P (no server)</button>
+      </div>
+      <form id="form-add-server" class="modal-body">
+        <div id="srv-create-hint" class="info-box hidden">
+          Creates a private room via <strong>Google STUN + Mainline DHT</strong> with no server or port forwarding. The invite link is copied automatically.
+        </div>
+        <label class="field">
+          <span>Network name</span>
+          <input type="text" id="inp-srv-name" required placeholder="e.g. Friends or Lab" />
+        </label>
+        <label id="field-srv-url" class="field">
+          <span>Invite link or tracker URL</span>
+          <input type="text" id="inp-srv-url" required placeholder="strata://dht/friends#key or http://..." />
+        </label>
+        <label class="field">
+          <span>Secret key (optional)</span>
+          <input type="text" id="inp-srv-secret" placeholder="Auto-generated if empty" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="modal-server">Cancel</button>
+          <button type="submit" id="btn-submit-server" class="btn primary">Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Launch Model -->
+  <div id="modal-announce" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Launch Model in Network</h3>
+        <button class="close-btn-lg" data-close-modal="modal-announce" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="form-announce" class="modal-body">
+        <p class="subtitle">The model will appear as "Waiting for peers" so others can join and fill the missing layers.</p>
+        <label class="field">
+          <span>Model name</span>
+          <input type="text" id="inp-model-name" required placeholder="e.g. Qwen/Qwen2.5-32B-Instruct" />
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span>Architecture</span>
+            <input type="text" id="inp-model-arch" value="Qwen2ForCausalLM" required />
+          </label>
+          <label class="field">
+            <span>Layers</span>
+            <input type="number" id="inp-model-layers" value="32" min="2" max="160" required />
+          </label>
+        </div>
+        <label class="field">
+          <span>Launched by</span>
+          <input type="text" id="inp-model-host" value="@you" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="modal-announce">Cancel</button>
+          <button type="submit" class="btn primary">Publish</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Recommend Slice -->
+  <div id="modal-recommend" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Help Launch Model</h3>
+        <button class="close-btn-lg" data-close-modal="modal-recommend" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="rec-summary" class="subtitle"></p>
+        <div class="info-box">
+          <div class="muted" style="margin-bottom:6px;">Run this command to contribute the missing layers:</div>
+          <code id="rec-command"></code>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="modal-recommend">Close</button>
+          <button type="button" id="btn-copy-rec" class="btn primary">Copy command</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: New Skill -->
+  <div id="modal-skill" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>New Skill</h3>
+        <button class="close-btn-lg" data-close-modal="modal-skill" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="form-skill" class="modal-body">
+        <label class="field">
+          <span>Name</span>
+          <input type="text" id="inp-skill-name" required placeholder="e.g. Concise Editor" />
+        </label>
+        <label class="field">
+          <span>Category</span>
+          <input type="text" id="inp-skill-tag" value="Custom" />
+        </label>
+        <label class="field">
+          <span>Instructions</span>
+          <textarea id="inp-skill-prompt" rows="4" required placeholder="Describe tone, rules, and output format..."></textarea>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="modal-skill">Cancel</button>
+          <button type="submit" class="btn primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="ctx-menu" class="ctx-menu hidden"></div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
