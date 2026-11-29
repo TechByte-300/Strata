@@ -2887,45 +2887,240 @@ if (composerCardEl) {
   });
 }
 
-function appendMsg(cls, text, attachments = null) {
+let chatAutoScroll = true;
+
+function isChatNearBottom(log) {
+  if (!log) return true;
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 68;
+}
+
+function updateScrollBottomBtn() {
+  const log = document.getElementById("chat-log");
+  const btn = document.getElementById("btn-scroll-bottom");
+  if (!log || !btn) return;
+  const scrollable = log.scrollHeight - log.clientHeight > 80;
+  btn.classList.toggle("hidden", !scrollable || isChatNearBottom(log));
+}
+
+function scrollChatToBottom(force = false) {
+  const log = document.getElementById("chat-log");
+  if (!log) return;
+  if (force) {
+    chatAutoScroll = true;
+  }
+  if (chatAutoScroll) {
+    log.scrollTop = log.scrollHeight;
+  }
+  updateScrollBottomBtn();
+}
+
+const chatLogEl = document.getElementById("chat-log");
+if (chatLogEl) {
+  chatLogEl.addEventListener("scroll", () => {
+    chatAutoScroll = isChatNearBottom(chatLogEl);
+    updateScrollBottomBtn();
+  }, { passive: true });
+  chatLogEl.addEventListener("wheel", (e) => {
+    if (e.deltaY < 0) {
+      chatAutoScroll = false;
+      updateScrollBottomBtn();
+    }
+  }, { passive: true });
+}
+
+document.getElementById("btn-scroll-bottom")?.addEventListener("click", () => {
+  scrollChatToBottom(true);
+});
+
+function buildMsgActionsBar(role, rawText, historyIdx, msgEl, wrapEl) {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
+
+  // Copy button (for both user prompt and assistant response)
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "msg-act-btn";
+  copyBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${escapeHtml(t("copy"))}</span>`;
+  copyBtn.addEventListener("click", async () => {
+    const currentText = wrapEl.dataset.rawText ?? rawText ?? "";
+    try {
+      await navigator.clipboard.writeText(currentText);
+      const sp = copyBtn.querySelector("span");
+      if (sp) sp.textContent = t("copied");
+      setTimeout(() => { if (sp) sp.textContent = t("copy"); }, 1400);
+    } catch (_) {}
+  });
+  bar.appendChild(copyBtn);
+
+  if (role === "user") {
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "msg-act-btn";
+    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>${isRu() ? "Изменить" : "Edit"}</span>`;
+    editBtn.addEventListener("click", () => {
+      openInlinePromptEditor(wrapEl, msgEl, historyIdx);
+    });
+    bar.appendChild(editBtn);
+  } else if (role === "assistant") {
+    const regenBtn = document.createElement("button");
+    regenBtn.type = "button";
+    regenBtn.className = "msg-act-btn";
+    regenBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span>${isRu() ? "Повторить" : "Regenerate"}</span>`;
+    regenBtn.addEventListener("click", () => {
+      regenerateFromIndex(historyIdx);
+    });
+    bar.appendChild(regenBtn);
+  }
+
+  return bar;
+}
+
+function openInlinePromptEditor(wrapEl, msgEl, historyIdx) {
+  if (msgEl.querySelector(".msg-edit-box")) return;
+  const origText = wrapEl.dataset.rawText || "";
+  const origHtml = msgEl.innerHTML;
+
+  const box = document.createElement("div");
+  box.className = "msg-edit-box";
+  const ta = document.createElement("textarea");
+  ta.className = "msg-edit-ta";
+  ta.value = origText;
+
+  const btns = document.createElement("div");
+  btns.className = "msg-edit-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn secondary xs";
+  cancelBtn.textContent = t("cancel");
+  cancelBtn.addEventListener("click", () => {
+    msgEl.innerHTML = origHtml;
+    bindCodeCopyButtons(msgEl);
+  });
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn primary xs";
+  saveBtn.textContent = isRu() ? "Сохранить и отправить" : "Save & Send";
+  saveBtn.addEventListener("click", () => {
+    const edited = ta.value.trim();
+    if (!edited) return;
+    editAndResendPrompt(historyIdx, edited);
+  });
+
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      saveBtn.click();
+    } else if (e.key === "Escape") {
+      cancelBtn.click();
+    }
+  });
+
+  btns.appendChild(cancelBtn);
+  btns.appendChild(saveBtn);
+  box.appendChild(ta);
+  box.appendChild(btns);
+  msgEl.innerHTML = "";
+  msgEl.appendChild(box);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+async function editAndResendPrompt(historyIdx, newText) {
+  if (activeAbortController) {
+    activeAbortController.abort();
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  const idx = typeof historyIdx === "number" && historyIdx >= 0 ? historyIdx : chatHistory.length - 1;
+  chatHistory = chatHistory.slice(0, idx);
+  const curThread = getActiveThread();
+  if (curThread) {
+    curThread.messages = chatHistory.slice();
+    saveProjects();
+  }
+  loadActiveThreadToChat();
+  const inp = document.getElementById("prompt-input");
+  if (inp) inp.value = newText;
+  await sendPrompt();
+}
+
+async function regenerateFromIndex(assistantIdx) {
+  if (activeAbortController) {
+    activeAbortController.abort();
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  let userIdx = -1;
+  const start = typeof assistantIdx === "number" && assistantIdx >= 0 ? Math.min(assistantIdx, chatHistory.length - 1) : chatHistory.length - 1;
+  for (let i = start; i >= 0; i--) {
+    if (chatHistory[i]?.role === "user") {
+      userIdx = i;
+      break;
+    }
+  }
+  if (userIdx < 0) return;
+  const userText = chatHistory[userIdx].content;
+  await editAndResendPrompt(userIdx, userText);
+}
+
+function appendMsg(cls, text, attachments = null, historyIdx = -1) {
   const empty = document.getElementById("chat-empty-state");
   if (empty) empty.classList.add("hidden");
   const log = document.getElementById("chat-log");
+
+  if (cls === "user" || cls === "assistant") {
+    const wrap = document.createElement("div");
+    wrap.className = `msg-wrap ${cls}`;
+    wrap.dataset.rawText = text || "";
+
+    const div = document.createElement("div");
+    div.className = `msg ${cls}`;
+
+    if (cls === "assistant") {
+      div.innerHTML = renderMarkdownSafe(text);
+      bindCodeCopyButtons(div);
+    } else {
+      const fmt = window.StrataFormatter;
+      let attHtml = "";
+      if (Array.isArray(attachments) && attachments.length > 0) {
+        const cards = attachments
+          .map((f, idx) => {
+            const meta = fmt ? fmt.detectFileMeta(f.name, f.mime) : { kind: "text", badge: "FILE" };
+            const thumbSrc = f.dataUrl || f.raw_url || "";
+            const visual =
+              (f.kind === "image" || meta.kind === "image") && thumbSrc
+                ? `<img src="${escapeHtml(thumbSrc)}" alt="" class="msg-att-thumb" />`
+                : `<span class="md-file-badge mono">${escapeHtml(meta.badge)}</span>`;
+            const sz = f.size && fmt ? `<div class="muted mono" style="font-size:10px;">${fmt.formatBytes(f.size)}</div>` : "";
+            return `<button type="button" class="msg-att-card" data-msg-att="${idx}">${visual}<div style="min-width:0;text-align:left;"><div class="truncate">${escapeHtml(f.name)}</div>${sz}</div></button>`;
+          })
+          .join("");
+        attHtml = `<div class="msg-attachments">${cards}</div>`;
+      }
+      const bodyHtml = text ? `<div class="msg-user-body">${renderMarkdownSafe(text)}</div>` : "";
+      div.innerHTML = attHtml + bodyHtml;
+      bindCodeCopyButtons(div);
+      if (Array.isArray(attachments) && attachments.length > 0) {
+        div.querySelectorAll("[data-msg-att]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const f = attachments[Number(btn.dataset.msgAtt)];
+            if (f) openFilePreviewModal(f);
+          });
+        });
+      }
+    }
+
+    const actionsBar = buildMsgActionsBar(cls, text, historyIdx, div, wrap);
+    wrap.appendChild(div);
+    wrap.appendChild(actionsBar);
+    log.appendChild(wrap);
+    scrollChatToBottom(cls === "user");
+    return div;
+  }
+
   const div = document.createElement("div");
   div.className = `msg ${cls}`;
-  if (cls === "assistant") {
-    div.innerHTML = renderMarkdownSafe(text);
-    bindCodeCopyButtons(div);
-  } else if (cls === "user") {
-    const fmt = window.StrataFormatter;
-    let attHtml = "";
-    if (Array.isArray(attachments) && attachments.length > 0) {
-      const cards = attachments
-        .map((f, idx) => {
-          const meta = fmt ? fmt.detectFileMeta(f.name, f.mime) : { kind: "text", badge: "FILE" };
-          const thumbSrc = f.dataUrl || f.raw_url || "";
-          const visual =
-            (f.kind === "image" || meta.kind === "image") && thumbSrc
-              ? `<img src="${escapeHtml(thumbSrc)}" alt="" class="msg-att-thumb" />`
-              : `<span class="md-file-badge mono">${escapeHtml(meta.badge)}</span>`;
-          const sz = f.size && fmt ? `<div class="muted mono" style="font-size:10px;">${fmt.formatBytes(f.size)}</div>` : "";
-          return `<button type="button" class="msg-att-card" data-msg-att="${idx}">${visual}<div style="min-width:0;text-align:left;"><div class="truncate">${escapeHtml(f.name)}</div>${sz}</div></button>`;
-        })
-        .join("");
-      attHtml = `<div class="msg-attachments">${cards}</div>`;
-    }
-    const bodyHtml = text ? `<div class="msg-user-body">${renderMarkdownSafe(text)}</div>` : "";
-    div.innerHTML = attHtml + bodyHtml;
-    bindCodeCopyButtons(div);
-    if (Array.isArray(attachments) && attachments.length > 0) {
-      div.querySelectorAll("[data-msg-att]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const f = attachments[Number(btn.dataset.msgAtt)];
-          if (f) openFilePreviewModal(f);
-        });
-      });
-    }
-  } else if (cls === "danger") {
+  if (cls === "danger") {
     const span = document.createElement("span");
     span.textContent = text;
     const xBtn = document.createElement("button");
@@ -2940,7 +3135,7 @@ function appendMsg(cls, text, attachments = null) {
     div.textContent = text;
   }
   log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
+  scrollChatToBottom(false);
   return div;
 }
 
@@ -2948,14 +3143,15 @@ function loadActiveThreadToChat() {
   const th = getActiveThread();
   chatHistory = (th.messages || []).slice();
   const log = document.getElementById("chat-log");
-  log.querySelectorAll(".msg").forEach((m) => m.remove());
+  log.querySelectorAll(".msg, .msg-wrap").forEach((m) => m.remove());
   const empty = document.getElementById("chat-empty-state");
   if (chatHistory.length === 0) {
     if (empty) empty.classList.remove("hidden");
   } else {
     if (empty) empty.classList.add("hidden");
-    chatHistory.forEach((m) => appendMsg(m.role === "user" ? "user" : "assistant", m.content));
+    chatHistory.forEach((m, idx) => appendMsg(m.role === "user" ? "user" : "assistant", m.content, null, idx));
   }
+  scrollChatToBottom(true);
 }
 
 function renderChain(hops, swapped = false) {
@@ -3022,9 +3218,13 @@ async function sendPrompt() {
   input.value = "";
   syncComposerHeight();
 
-  appendMsg("user", rawPrompt, sentAttachments);
+  const userHistoryIdx = chatHistory.length;
+  chatAutoScroll = true;
+  appendMsg("user", rawPrompt, sentAttachments, userHistoryIdx);
   chatHistory.push({ role: "user", content: prompt });
-  const assistantEl = appendMsg("assistant", "");
+  const assistantHistoryIdx = chatHistory.length;
+  const assistantEl = appendMsg("assistant", "", null, assistantHistoryIdx);
+  const assistantWrap = assistantEl.closest(".msg-wrap");
 
   const controller = new AbortController();
   activeAbortController = controller;
@@ -3081,16 +3281,18 @@ async function sendPrompt() {
           } else {
             finalAssistantText += ev.text;
           }
+          if (assistantWrap) assistantWrap.dataset.rawText = finalAssistantText;
           assistantEl.innerHTML = renderMarkdownSafe(finalAssistantText);
           bindCodeCopyButtons(assistantEl);
           document.getElementById("chain-metrics").textContent =
             `${ev.tok_per_sec} ${t("toks_unit")} · #${ev.step} · ${ev.hop_elapsed_ms} ${t("ms_unit")}`;
-          const log = document.getElementById("chat-log");
-          log.scrollTop = log.scrollHeight;
+          scrollChatToBottom(false);
         } else if (ev.event === "done") {
           finalAssistantText = ev.full_text || finalAssistantText;
+          if (assistantWrap) assistantWrap.dataset.rawText = finalAssistantText;
           assistantEl.innerHTML = renderMarkdownSafe(finalAssistantText);
           bindCodeCopyButtons(assistantEl);
+          scrollChatToBottom(false);
         } else if (ev.event === "hot_swap") {
           renderChain(ev.new_hops, true);
           appendMsg("event", isRu()
@@ -3243,9 +3445,12 @@ function renderSeedPipelineMap(data) {
   const stagesHtml = blocks
     .map((blk, idx) => {
       const aliveCount = blk.aliveHolders.length;
-      const stateCls = aliveCount >= 2 ? "safe" : aliveCount === 1 ? "single" : "missing";
+      const isOnlyLocal = blocks.length === 1 && aliveCount === 1 && String(blk.aliveHolders[0]?.url || "").includes("127.0.0.1");
+      const stateCls = aliveCount >= 2 || isOnlyLocal ? "safe" : aliveCount === 1 ? "single" : "missing";
       const footText =
-        aliveCount >= 2
+        isOnlyLocal
+          ? (isRu() ? "Работает на вашем ПК · ждёт друзей для раздачи" : "Running on your PC · invite peers to share load")
+          : aliveCount >= 2
           ? (isRu() ? `Защищён резервом · ${aliveCount} онлайн` : `Backed up · ${aliveCount} online`)
           : aliveCount === 1
           ? (isRu() ? "Работает · нужен резерв" : "Active · no backup yet")
@@ -3256,13 +3461,19 @@ function renderSeedPipelineMap(data) {
             .map((s) => {
               const online = s.alive && !s.banned;
               const isBackup = s.node_id.toLowerCase().includes("backup");
+              const isLocal = String(s.url || "").includes("127.0.0.1") || String(s.url || "").includes("localhost");
+              const tag = isBackup
+                ? (isRu() ? "резерв" : "backup")
+                : isLocal
+                ? (isRu() ? "ваш ПК" : "this PC")
+                : `${s.latency_ms}${t("ms_unit")}`;
               return `
                 <div class="pipe-peer-pill ${online ? "" : "offline"}">
                   <span class="pipe-peer-left">
                     <span class="tab-dot ${online ? "online" : ""}"></span>
                     <span class="truncate mono">${escapeHtml(s.node_id)}</span>
                   </span>
-                  <span class="muted mono" style="font-size:10px;flex-shrink:0;">${isBackup ? (isRu() ? "резерв" : "backup") : `${s.latency_ms}${t("ms_unit")}`}</span>
+                  <span class="muted mono" style="font-size:10px;flex-shrink:0;">${tag}</span>
                 </div>`;
             })
             .join("")
@@ -3352,8 +3563,9 @@ function renderNodeTable(data) {
       const ping = Number(s.latency_ms || 0);
       const pingCls = ping <= 50 ? "ping-good" : ping <= 150 ? "ping-mid" : "ping-bad";
 
+      const isLocal = String(s.url || "").includes("127.0.0.1") || String(s.url || "").includes("localhost");
       tr.innerHTML = `
-        <td><strong>${escapeHtml(s.node_id)}</strong>${s.tee_enabled ? ' <span class="badge">TEE</span>' : ""}</td>
+        <td><strong>${escapeHtml(s.node_id)}</strong>${isLocal ? ` <span class="badge accent">${isRu() ? "Ваш ПК" : "This PC"}</span>` : ""}${s.tee_enabled ? ' <span class="badge">TEE</span>' : ""}</td>
         <td>
           <div class="seed-span-wrap">
             <div class="seed-span-track" title="${isRu() ? "Слои" : "Layers"} ${ls}–${Math.max(ls, le - 1)} ${isRu() ? "из" : "of"} ${totalLayers}">

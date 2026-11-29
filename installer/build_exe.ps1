@@ -5,7 +5,7 @@
 #>
 
 param(
-    [string]$Version = "1.0.9",
+    [string]$Version = "1.0.10",
     [switch]$Sigstore
 )
 

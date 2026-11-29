@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import os
+import socket
 import sys
 import threading
 import time
@@ -29,8 +30,31 @@ from swarm_lm.tracker import TrackerState, create_tracker_app
 from swarm_lm.ui.server import create_ui_app
 
 
-def _compute_slices(num_layers: int, num_seeds: int, base_latency: float) -> list[tuple[str, int, int, int, bool, float]]:
-    """Split [0..num_layers) evenly across num_seeds + 1 backup seed covering the middle segment."""
+def _local_node_name() -> str:
+    try:
+        host = socket.gethostname().strip()
+        if host:
+            return host[:24]
+    except Exception:
+        pass
+    return "local-node"
+
+
+def _compute_slices(
+    num_layers: int,
+    num_seeds: int,
+    base_latency: float,
+    *,
+    include_backup: bool = False,
+) -> list[tuple[str, int, int, int, bool, float]]:
+    """Split [0..num_layers) across local seed node(s).
+
+    In production (`num_seeds=1`, `include_backup=False`), runs ONE honest local node
+    representing this PC with zero duplicate memory usage.
+    """
+    if num_seeds <= 1 and not include_backup:
+        return [(_local_node_name(), 5001, 0, num_layers, True, base_latency)]
+
     slices: list[tuple[str, int, int, int, bool, float]] = []
     base = num_layers // num_seeds
     rem = num_layers % num_seeds
@@ -45,7 +69,8 @@ def _compute_slices(num_layers: int, num_seeds: int, base_latency: float) -> lis
             mid_start, mid_end = cur, nxt
         cur = nxt
 
-    slices.append((f"seed-{num_seeds + 1}-backup", 5001 + num_seeds, mid_start, mid_end, True, base_latency))
+    if include_backup:
+        slices.append((f"seed-{num_seeds + 1}-backup", 5001 + num_seeds, mid_start, mid_end, True, base_latency))
     return slices
 
 
@@ -64,7 +89,8 @@ class InProcessCluster:
         ui_port: int = 8080,
         mode: str = "real",
         hf_model: str | None = None,
-        num_seeds: int = 3,
+        num_seeds: int | None = None,
+        include_backup: bool | None = None,
         latency_ms: float = 0.0,
         dtype: str = "float16",
         db_path: Path | None = None,
@@ -78,7 +104,9 @@ class InProcessCluster:
 
         self.mode = mode
         self.hf_model = hf_model
-        self.num_seeds = max(1, num_seeds)
+        default_seeds = 3 if mode == "demo" else 1
+        self.num_seeds = max(1, num_seeds if num_seeds is not None else default_seeds)
+        self.include_backup = (mode == "demo") if include_backup is None else bool(include_backup)
         self.latency_ms = max(0.0, latency_ms)
         self.dtype = dtype
         self.db_path = db_path
@@ -201,7 +229,12 @@ class InProcessCluster:
             if self._ui_app is not None:
                 self._ui_app.state.set_edge_model(edge_model)
 
-            slices = _compute_slices(num_layers, self.num_seeds, self.latency_ms)
+            slices = _compute_slices(
+                num_layers,
+                self.num_seeds,
+                self.latency_ms,
+                include_backup=self.include_backup,
+            )
             total_slices = len(slices)
 
             for idx, (node_id, pref_port, start_l, end_l, tee, lat) in enumerate(slices, start=1):
@@ -297,7 +330,12 @@ class InProcessCluster:
 
         # Test/synthetic demo mode (synchronous startup for unit tests)
         num_layers = 6
-        slices = _compute_slices(num_layers, self.num_seeds, self.latency_ms)
+        slices = _compute_slices(
+            num_layers,
+            self.num_seeds,
+            self.latency_ms,
+            include_backup=self.include_backup,
+        )
 
         for node_id, pref_port, start_l, end_l, tee, lat in slices:
             port = find_free_port(self.host, pref_port)
@@ -395,7 +433,12 @@ def main() -> None:
         default=None,
         help="Optional HuggingFace repo to preload on startup (default: none — models load on demand)",
     )
-    parser.add_argument("--num-seeds", type=int, default=3, help="Number of primary layer segments")
+    parser.add_argument(
+        "--num-seeds",
+        type=int,
+        default=None,
+        help="Number of local layer segments (default: 1 honest local node in real mode, 3 in demo tests)",
+    )
     parser.add_argument("--latency-ms", type=float, default=0.0)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--ui-port", type=int, default=8080)

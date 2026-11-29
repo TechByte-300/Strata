@@ -10,8 +10,17 @@ from pathlib import Path
 
 import pytest
 
-from run_swarm import InProcessCluster
+from run_swarm import InProcessCluster, _compute_slices
 from swarm_lm.single_instance import SingleInstanceGuard
+
+
+def test_production_real_mode_defaults_to_one_honest_local_node(tmp_path: Path):
+    cluster = InProcessCluster(mode="real", db_path=tmp_path / "t.db")
+    assert cluster.num_seeds == 1
+    assert cluster.include_backup is False
+    slices = _compute_slices(28, cluster.num_seeds, 0.0, include_backup=cluster.include_backup)
+    assert len(slices) == 1
+    assert slices[0][2] == 0 and slices[0][3] == 28
 
 
 def test_in_process_cluster_runs_and_stops_cleanly(tmp_path: Path):
