@@ -104,7 +104,7 @@ jobs:
           $extracted = ""
 
           if (Test-Path "CHANGELOG.md") {
-            $lines = Get-Content "CHANGELOG.md"
+            $lines = Get-Content "CHANGELOG.md" -Encoding UTF8
             $inSection = $false
             $buf = New-Object System.Collections.Generic.List[string]
             foreach ($line in $lines) {
@@ -133,24 +133,25 @@ jobs:
           $exe = Get-ChildItem -Path dist -Filter "StrataSetup-*.exe" | Select-Object -First 1
           $exeName = if ($exe) { $exe.Name } else { "StrataSetup-$ver.exe" }
 
-          $footer = @"
-
----
-
-### Verification (SHA-256 & Sigstore)
-
-``````text
-$shaLine
-``````
-
-``````bash
-cosign verify-blob \
-  --bundle $exeName.sigstore.json \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp "^https://github\.com/TechByte-300/Strata/\.github/workflows/release\.yml@refs/tags/v" \
-  $exeName
-``````
-"@
+          $footerLines = @(
+            ""
+            "---"
+            ""
+            "### Verification (SHA-256 & Sigstore)"
+            ""
+            '```text'
+            $shaLine
+            '```'
+            ""
+            '```bash'
+            'cosign verify-blob \'
+            "  --bundle $exeName.sigstore.json \"
+            '  --certificate-oidc-issuer https://token.actions.githubusercontent.com \'
+            '  --certificate-identity-regexp "^https://github\.com/TechByte-300/Strata/\.github/workflows/release\.yml@refs/tags/v" \'
+            "  $exeName"
+            '```'
+          )
+          $footer = $footerLines -join "`n"
           ($extracted + "`n" + $footer) | Set-Content -Path $notesPath -Encoding UTF8
 
       - name: Publish GitHub Release (on tag push)
