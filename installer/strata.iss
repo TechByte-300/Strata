@@ -2,7 +2,7 @@
 ; Build with: iscc.exe installer\strata.iss
 
 #define MyAppName "Strata"
-#define MyAppVersion "1.0.13"
+#define MyAppVersion "1.0.14"
 #define MyAppPublisher "Strata Contributors"
 #define MyAppURL "https://github.com/TechByte-300/Strata"
 

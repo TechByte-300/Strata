@@ -13,8 +13,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Strata Contributors")]
 [assembly: AssemblyProduct("Strata Desktop")]
 [assembly: AssemblyCopyright("Copyright (c) Strata Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.0.13.0")]
-[assembly: AssemblyFileVersion("1.0.13.0")]
+[assembly: AssemblyVersion("1.0.14.0")]
+[assembly: AssemblyFileVersion("1.0.14.0")]
 
 namespace StrataInstaller
 {
@@ -45,7 +45,7 @@ namespace StrataInstaller
 
         public InstallerForm()
         {
-            Text = "Strata 1.0.13 Setup";
+            Text = "Strata 1.0.14 Setup";
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
             ClientSize = new Size(560, 540);
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -104,7 +104,7 @@ namespace StrataInstaller
 
             var subtitle = new Label
             {
-                Text = "P2P Distributed LLM Swarm & Dev Studio (v1.0.13)",
+                Text = "P2P Distributed LLM Swarm & Dev Studio (v1.0.14)",
                 Font = new Font("Segoe UI", 9f),
                 Location = new Point(90, 48),
                 AutoSize = true,

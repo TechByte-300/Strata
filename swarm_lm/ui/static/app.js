@@ -3799,7 +3799,7 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.0.13"}`;
+    const appVer = `v${data.version || "1.0.14"}`;
     document.getElementById("mode-badge").textContent = appVer;
     const updCur = document.getElementById("upd-current-ver");
     if (updCur) updCur.textContent = appVer;
