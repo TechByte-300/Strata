@@ -64,11 +64,18 @@ async def test_check_and_download_github_release(tmp_path: Path):
                             "size": 100,
                             "browser_download_url": "https://example.test/SHA256SUMS.txt",
                         },
+                        {
+                            "name": "StrataSetup-1.2.0.exe.sigstore.json",
+                            "size": 128,
+                            "browser_download_url": "https://example.test/StrataSetup-1.2.0.exe.sigstore.json",
+                        },
                     ],
                 },
             )
         if request.url.path.endswith("SHA256SUMS.txt"):
             return httpx.Response(200, text=f"{good_sha}  StrataSetup-1.2.0.exe\n")
+        if request.url.path.endswith(".sigstore.json"):
+            return httpx.Response(200, text='{"mediaType":"application/vnd.dev.sigstore.bundle+json;version=0.3"}')
         if request.url.path.endswith("StrataSetup-1.2.0.exe"):
             return httpx.Response(
                 200,
@@ -77,21 +84,36 @@ async def test_check_and_download_github_release(tmp_path: Path):
             )
         return httpx.Response(404)
 
+    verified_calls: list[tuple[str, str | None]] = []
+
+    def fake_sigstore_verifier(path: Path, bundle_json: str, repo: str, tag: str | None) -> dict[str, object]:
+        assert path.read_bytes() == payload
+        assert "sigstore.bundle" in bundle_json
+        verified_calls.append((repo, tag))
+        return {"verified": True, "backend": "mock", "identity": f"{repo}@{tag}"}
+
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         info = await check_github_release("1.0.10", repo="TechByte-300/Strata", http_client=client)
         assert info["update_available"] is True
         assert info["latest_version"] == "1.2.0"
         assert info["asset_name"] == "StrataSetup-1.2.0.exe"
+        assert info["sigstore_url"] == "https://example.test/StrataSetup-1.2.0.exe.sigstore.json"
 
         dl = await download_and_verify_release(
             download_url=info["download_url"],
             asset_name=info["asset_name"],
             sha256_url=info["sha256_url"],
+            sigstore_url=info["sigstore_url"],
+            repo="TechByte-300/Strata",
+            tag_name=info["tag_name"],
             dest_dir=tmp_path,
             http_client=client,
+            sigstore_verifier=fake_sigstore_verifier,
         )
         assert dl["sha256_verified"] is True
+        assert dl["sigstore_verified"] is True
         assert dl["sha256"] == good_sha
+        assert verified_calls == [("TechByte-300/Strata", "v1.2.0")]
         assert Path(dl["path"]).read_bytes() == payload
 
 
@@ -103,6 +125,8 @@ async def test_download_rejects_sha256_mismatch(tmp_path: Path):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("SHA256SUMS.txt"):
             return httpx.Response(200, text=f"{bad_sha}  StrataSetup-1.2.0.exe\n")
+        if request.url.path.endswith(".sigstore.json"):
+            return httpx.Response(200, text='{"mediaType":"application/vnd.dev.sigstore.bundle+json;version=0.3"}')
         return httpx.Response(200, content=payload)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -111,6 +135,7 @@ async def test_download_rejects_sha256_mismatch(tmp_path: Path):
                 download_url="https://example.test/StrataSetup-1.2.0.exe",
                 asset_name="StrataSetup-1.2.0.exe",
                 sha256_url="https://example.test/SHA256SUMS.txt",
+                sigstore_url="https://example.test/StrataSetup-1.2.0.exe.sigstore.json",
                 dest_dir=tmp_path,
                 http_client=client,
             )

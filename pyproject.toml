@@ -17,6 +17,7 @@ dependencies = [
     "pydantic>=2.9.0",
     "numpy>=1.26.0",
     "pywebview>=5.3",
+    "sigstore>=3.0.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
 ]

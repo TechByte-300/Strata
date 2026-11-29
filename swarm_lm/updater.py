@@ -1,11 +1,13 @@
-"""GitHub Releases auto-updater for Strata Desktop with fail-closed SHA-256 & Authenticode verification."""
+"""GitHub Releases auto-updater for Strata Desktop with fail-closed SHA-256, Sigstore & Authenticode verification."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -17,8 +19,11 @@ import httpx
 
 DEFAULT_GITHUB_REPO = os.environ.get("STRATA_UPDATE_REPO", "TechByte-300/Strata")
 GITHUB_API_BASE = "https://api.github.com"
+GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
+RELEASE_WORKFLOW_PATH = ".github/workflows/release.yml"
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_TAG_RE = re.compile(r"^v[0-9A-Za-z._-]+$")
 _ALLOWED_RELEASE_HOSTS = {
     "github.com",
     "objects.githubusercontent.com",
@@ -216,17 +221,131 @@ async def check_github_release(
             await client.aclose()
 
 
+def verify_sigstore_bundle(
+    artifact_path: str | Path,
+    bundle_json: str,
+    repo: str = DEFAULT_GITHUB_REPO,
+    tag_name: str | None = None,
+) -> dict[str, Any]:
+    """Verify a Sigstore bundle (.sigstore.json) pinned to the repo's GitHub Actions release workflow.
+
+    Uses `sigstore` (sigstore-python) when installed, falling back to `cosign verify-blob` CLI.
+    Fails closed if the bundle is invalid, untrusted, or neither verifier is available.
+    """
+    clean_repo = _validate_repo(repo)
+    path = Path(artifact_path).resolve()
+    if not path.is_file():
+        raise ValueError(f"Artifact not found for Sigstore verification: {path}")
+
+    # Validate JSON structure upfront
+    try:
+        parsed_bundle = json.loads(bundle_json)
+        if not isinstance(parsed_bundle, dict):
+            raise ValueError("Sigstore bundle must be a JSON object")
+    except Exception as exc:
+        raise ValueError(f"Invalid Sigstore bundle JSON: {exc}") from exc
+
+    clean_tag = str(tag_name or "").strip()
+    if not clean_tag:
+        m = re.search(r"-(\d+\.\d+\.\d+[0-9A-Za-z._-]*)\.exe$", path.name, re.IGNORECASE)
+        if m:
+            clean_tag = f"v{m.group(1)}"
+    if clean_tag and not _TAG_RE.match(clean_tag):
+        raise ValueError(f"Invalid release tag for Sigstore identity pinning: {clean_tag!r}")
+
+    expected_identity = (
+        f"https://github.com/{clean_repo}/{RELEASE_WORKFLOW_PATH}@refs/tags/{clean_tag}"
+        if clean_tag
+        else None
+    )
+    identity_regex = (
+        f"^https://github\\.com/{re.escape(clean_repo)}/{re.escape(RELEASE_WORKFLOW_PATH)}@refs/tags/{re.escape(clean_tag)}$"
+        if clean_tag
+        else f"^https://github\\.com/{re.escape(clean_repo)}/{re.escape(RELEASE_WORKFLOW_PATH)}@refs/tags/v[0-9A-Za-z._-]+$"
+    )
+
+    # 1. Preferred: sigstore-python library
+    try:
+        from sigstore.models import Bundle  # type: ignore[import-not-found]
+        from sigstore.verify import Verifier  # type: ignore[import-not-found]
+        from sigstore.verify.policy import Identity  # type: ignore[import-not-found]
+
+        if not expected_identity:
+            raise ValueError("Release tag is required for exact Sigstore identity verification")
+        bundle = Bundle.from_json(bundle_json)
+        verifier = Verifier.production()
+        pol = Identity(identity=expected_identity, issuer=GITHUB_OIDC_ISSUER)
+        with path.open("rb") as fh:
+            verifier.verify_artifact(input_=fh, bundle=bundle, policy=pol)
+        return {
+            "verified": True,
+            "backend": "sigstore-python",
+            "identity": expected_identity,
+            "issuer": GITHUB_OIDC_ISSUER,
+        }
+    except ImportError:
+        pass
+    except Exception as exc:
+        raise ValueError(f"Sigstore signature verification failed: {exc}") from exc
+
+    # 2. Fallback: cosign verify-blob CLI
+    cosign_bin = shutil.which("cosign")
+    if cosign_bin:
+        tmp_bundle = path.with_suffix(path.suffix + ".sigstore.tmp.json")
+        try:
+            tmp_bundle.write_text(bundle_json, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    cosign_bin,
+                    "verify-blob",
+                    "--bundle",
+                    str(tmp_bundle),
+                    "--certificate-oidc-issuer",
+                    GITHUB_OIDC_ISSUER,
+                    "--certificate-identity-regexp",
+                    identity_regex,
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                check=False,
+            )
+            if res.returncode != 0:
+                err_msg = (res.stderr or res.stdout or "unknown error").strip()[:300]
+                raise ValueError(f"Sigstore verification via cosign failed: {err_msg}")
+            return {
+                "verified": True,
+                "backend": "cosign",
+                "identity": expected_identity or identity_regex,
+                "issuer": GITHUB_OIDC_ISSUER,
+            }
+        finally:
+            tmp_bundle.unlink(missing_ok=True)
+
+    # 3. Fail closed when neither verifier is installed
+    raise ValueError(
+        "Sigstore verification unavailable: install the 'sigstore' Python package or 'cosign' CLI"
+    )
+
+
 async def download_and_verify_release(
     download_url: str,
     asset_name: str,
     sha256_url: str | None = None,
+    sigstore_url: str | None = None,
+    repo: str = DEFAULT_GITHUB_REPO,
+    tag_name: str | None = None,
     dest_dir: str | Path | None = None,
     http_client: httpx.AsyncClient | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
     require_sha256: bool = True,
+    require_sigstore: bool = True,
     require_authenticode: bool = False,
+    sigstore_verifier: Callable[[Path, str, str, str | None], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Download release installer and enforce fail-closed SHA-256 verification before saving."""
+    """Download release installer and enforce fail-closed SHA-256 and Sigstore verification before saving."""
     out_dir = get_update_cache_dir(dest_dir)
     safe_name = Path(asset_name).name
     if not safe_name or safe_name in (".", "..") or not safe_name.lower().endswith(".exe"):
@@ -240,6 +359,12 @@ async def download_and_verify_release(
         raise ValueError("Missing SHA256SUMS.txt URL — refusing to install unverified binary")
     clean_sha_url = (
         _validate_release_url(sha256_url, enforce_github_host=enforce_gh_host) if sha256_url else None
+    )
+
+    if require_sigstore and not sigstore_url:
+        raise ValueError("Missing Sigstore bundle (.sigstore.json) URL — refusing to install unsigned binary")
+    clean_sigstore_url = (
+        _validate_release_url(sigstore_url, enforce_github_host=enforce_gh_host) if sigstore_url else None
     )
 
     target = (out_dir / safe_name).resolve()
@@ -264,6 +389,20 @@ async def download_and_verify_release(
         if require_sha256 and not expected_sha:
             raise ValueError(f"No valid SHA-256 entry found for {safe_name} in SHA256SUMS.txt")
 
+        bundle_text: str | None = None
+        if clean_sigstore_url:
+            if progress_cb:
+                progress_cb(8, f"Fetching Sigstore bundle for {safe_name}...")
+            b_resp = await client.get(clean_sigstore_url, headers=headers)
+            if b_resp.status_code != 200:
+                raise ValueError(f"Failed to download Sigstore bundle (HTTP {b_resp.status_code})")
+            bundle_text = b_resp.text
+            if not bundle_text or not bundle_text.strip():
+                raise ValueError("Downloaded Sigstore bundle is empty")
+
+        if require_sigstore and not bundle_text:
+            raise ValueError(f"Missing Sigstore bundle for {safe_name}")
+
         if progress_cb:
             progress_cb(10, f"Downloading {safe_name}...")
 
@@ -284,7 +423,7 @@ async def download_and_verify_release(
                     hasher.update(chunk)
                     total_written += len(chunk)
                     if progress_cb and total_size > 0:
-                        pct = min(92, 10 + int((total_written / total_size) * 82))
+                        pct = min(90, 10 + int((total_written / total_size) * 80))
                         progress_cb(pct, f"Downloading {safe_name}... ({pct}%)")
 
         actual_sha = hasher.hexdigest().lower()
@@ -293,6 +432,16 @@ async def download_and_verify_release(
             raise ValueError(
                 f"SHA-256 mismatch for {safe_name}: expected {expected_sha[:12]}..., got {actual_sha[:12]}..."
             )
+
+        sigstore_res: dict[str, Any] | None = None
+        if require_sigstore or bundle_text:
+            if progress_cb:
+                progress_cb(94, f"Verifying Sigstore provenance for {safe_name}...")
+            verifier_fn = sigstore_verifier or verify_sigstore_bundle
+            sigstore_res = verifier_fn(tmp_target, bundle_text or "", repo, tag_name)
+            if not isinstance(sigstore_res, dict) or not sigstore_res.get("verified"):
+                tmp_target.unlink(missing_ok=True)
+                raise ValueError("Sigstore bundle verification failed")
 
         auth_sig: dict[str, Any] | None = None
         if require_authenticode and sys.platform == "win32":
@@ -315,6 +464,8 @@ async def download_and_verify_release(
             "bytes": total_written,
             "sha256": actual_sha,
             "sha256_verified": bool(expected_sha),
+            "sigstore_verified": bool(sigstore_res and sigstore_res.get("verified")),
+            "sigstore": sigstore_res,
             "authenticode": auth_sig,
         }
     except Exception:
