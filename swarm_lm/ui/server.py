@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -56,8 +57,14 @@ ON_DEMAND_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "repo": "Qwen/Qwen2.5-0.5B-Instruct",
         "title": "Qwen2.5 0.5B Instruct",
-        "params": "0.5B",
-        "size_hint": "~1.0 GB",
+        "params": "0.49B",
+        "size_hint": "0.99 GB",
+        "weights_human": "0.99 GB",
+        "vram_hint": "~1.4 GB",
+        "precision": "BF16",
+        "format": "safetensors",
+        "arch": "Qwen2ForCausalLM",
+        "context_len": "32K",
         "layers": 24,
         "tags": ["RU / EN", "Fast", "CPU friendly"],
         "desc_en": "Compact multilingual chat & coding model. Runs smoothly on any CPU or GPU.",
@@ -66,8 +73,14 @@ ON_DEMAND_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "repo": "Qwen/Qwen2.5-1.5B-Instruct",
         "title": "Qwen2.5 1.5B Instruct",
-        "params": "1.5B",
-        "size_hint": "~3.1 GB",
+        "params": "1.54B",
+        "size_hint": "3.09 GB",
+        "weights_human": "3.09 GB",
+        "vram_hint": "~3.9 GB",
+        "precision": "BF16",
+        "format": "safetensors",
+        "arch": "Qwen2ForCausalLM",
+        "context_len": "32K",
         "layers": 28,
         "tags": ["RU / EN", "Balanced"],
         "desc_en": "Strong general reasoning and fluent Russian/English responses.",
@@ -76,8 +89,14 @@ ON_DEMAND_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
         "title": "Qwen2.5 Coder 1.5B",
-        "params": "1.5B",
-        "size_hint": "~3.1 GB",
+        "params": "1.54B",
+        "size_hint": "3.09 GB",
+        "weights_human": "3.09 GB",
+        "vram_hint": "~3.9 GB",
+        "precision": "BF16",
+        "format": "safetensors",
+        "arch": "Qwen2ForCausalLM",
+        "context_len": "32K",
         "layers": 28,
         "tags": ["Code", "IDE"],
         "desc_en": "Specialized code generation, debugging, and refactoring assistant for Strata Studio.",
@@ -86,24 +105,145 @@ ON_DEMAND_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "repo": "Qwen/Qwen2.5-3B-Instruct",
         "title": "Qwen2.5 3B Instruct",
-        "params": "3B",
-        "size_hint": "~6.2 GB",
+        "params": "3.09B",
+        "size_hint": "6.17 GB",
+        "weights_human": "6.17 GB",
+        "vram_hint": "~7.6 GB",
+        "precision": "BF16",
+        "format": "safetensors",
+        "arch": "Qwen2ForCausalLM",
+        "context_len": "32K",
         "layers": 36,
         "tags": ["RU / EN", "High Quality"],
         "desc_en": "High-accuracy assistant ideal for multi-node P2P sharing or 8 GB+ VRAM.",
         "desc_ru": "Высокоточная модель для распределённого запуска на нескольких ПК или GPU 8+ ГБ.",
     },
     {
+        "repo": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+        "title": "DeepSeek R1 Distill 1.5B",
+        "params": "1.78B",
+        "size_hint": "3.55 GB",
+        "weights_human": "3.55 GB",
+        "vram_hint": "~4.4 GB",
+        "precision": "BF16",
+        "format": "safetensors",
+        "arch": "Qwen2ForCausalLM",
+        "context_len": "128K",
+        "layers": 28,
+        "tags": ["Reasoning", "RU / EN"],
+        "desc_en": "Distilled DeepSeek-R1 reasoning model with chain-of-thought problem solving.",
+        "desc_ru": "Дистиллированная рассуждающая модель DeepSeek-R1 для сложных задач и кода.",
+    },
+    {
         "repo": "HuggingFaceTB/SmolLM2-360M-Instruct",
         "title": "SmolLM2 360M Instruct",
-        "params": "360M",
-        "size_hint": "~720 MB",
+        "params": "362M",
+        "size_hint": "724 MB",
+        "weights_human": "724 MB",
+        "vram_hint": "~1.0 GB",
+        "precision": "BF16",
+        "format": "safetensors",
+        "arch": "LlamaForCausalLM",
+        "context_len": "8K",
         "layers": 32,
         "tags": ["EN", "Ultra-Light"],
-        "desc_en": "Ultra-lightweight English model for instant testing on low-RAM devices.",
-        "desc_ru": "Сверхлёгкая англоязычная модель для быстрого запуска на слабых ПК.",
+        "desc_en": "Ultra-lightweight English model for instant launch on low-RAM devices.",
+        "desc_ru": "Сверхлёгкая англоязычная модель для мгновенного запуска на слабых ПК.",
     },
 ]
+
+_DTYPE_BYTES = {
+    "F64": 8.0,
+    "I64": 8.0,
+    "F32": 4.0,
+    "I32": 4.0,
+    "BF16": 2.0,
+    "F16": 2.0,
+    "I16": 2.0,
+    "F8_E4M3": 1.0,
+    "F8_E5M2": 1.0,
+    "I8": 1.0,
+    "U8": 1.0,
+    "I4": 0.5,
+    "U4": 0.5,
+}
+
+
+def _format_params_count(total: int) -> str:
+    if total >= 1_000_000_000:
+        val = total / 1_000_000_000
+        return f"{val:.1f}B" if val >= 10 else f"{val:.2f}B"
+    if total >= 1_000_000:
+        return f"{round(total / 1_000_000)}M"
+    return f"{round(total / 1_000)}K"
+
+
+def _format_gb(num_bytes: float) -> str:
+    gb = num_bytes / (1024**3)
+    if gb >= 1.0:
+        return f"{gb:.2f} GB" if gb < 10 else f"{gb:.1f} GB"
+    mb = num_bytes / (1024**2)
+    return f"{round(mb)} MB"
+
+
+def _extract_hf_model_specs(item: dict[str, Any], repo_id: str) -> dict[str, Any]:
+    """Extract real parameter count, weight size, precision, architecture, layers & context from HF API item."""
+    st = item.get("safetensors") or {}
+    params_map = st.get("parameters") or {}
+    total_params = int(st.get("total") or 0)
+
+    precision = "BF16"
+    weights_bytes = 0.0
+    if isinstance(params_map, dict) and params_map:
+        # Pick dominant dtype and compute exact byte footprint
+        dominant = max(params_map.items(), key=lambda kv: int(kv[1] or 0))[0]
+        precision_map = {
+            "BF16": "BF16",
+            "F16": "FP16",
+            "F32": "FP32",
+            "F8_E4M3": "FP8",
+            "F8_E5M2": "FP8",
+            "I8": "INT8",
+            "U8": "INT8",
+            "I4": "INT4",
+            "U4": "INT4",
+        }
+        precision = precision_map.get(str(dominant).upper(), str(dominant).upper())
+        for dt_key, cnt in params_map.items():
+            weights_bytes += float(cnt or 0) * _DTYPE_BYTES.get(str(dt_key).upper(), 2.0)
+        if total_params <= 0:
+            total_params = sum(int(v or 0) for v in params_map.values())
+
+    params_str = _format_params_count(total_params) if total_params > 0 else ""
+    if not params_str:
+        m = re.search(r"(\d+(?:\.\d+)?)\s*([BM])\b", repo_id, re.IGNORECASE)
+        if m:
+            params_str = f"{m.group(1)}{m.group(2).upper()}"
+            num = float(m.group(1))
+            mult = 1_000_000_000 if m.group(2).upper() == "B" else 1_000_000
+            weights_bytes = num * mult * 2.0
+
+    weights_human = _format_gb(weights_bytes) if weights_bytes > 0 else "safetensors"
+    vram_hint = f"~{_format_gb(weights_bytes * 1.25)}" if weights_bytes > 0 else "—"
+
+    cfg = item.get("config") or {}
+    archs = cfg.get("architectures") or []
+    arch = str(archs[0]) if archs else str(cfg.get("model_type") or "")
+    layers = int(cfg.get("num_hidden_layers") or 0)
+    max_pos = int(cfg.get("max_position_embeddings") or 0)
+    ctx_str = f"{max_pos // 1024}K" if max_pos >= 1024 else (str(max_pos) if max_pos > 0 else "")
+
+    return {
+        "params": params_str or "LLM",
+        "weights_human": weights_human,
+        "size_hint": weights_human,
+        "vram_hint": vram_hint,
+        "precision": precision,
+        "format": "safetensors",
+        "arch": arch,
+        "layers": layers,
+        "context_len": ctx_str,
+    }
 
 _IGNORED_WORKSPACE_DIRS = {
     ".git",
@@ -596,7 +736,7 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.2"
+        data["version"] = "1.0.3"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
@@ -684,14 +824,20 @@ def create_ui_app(
             try:
                 resp = await client.get(
                     "https://huggingface.co/api/models",
-                    params={
-                        "search": query,
-                        "filter": "safetensors",
-                        "pipeline_tag": "text-generation",
-                        "sort": "downloads",
-                        "direction": "-1",
-                        "limit": 16,
-                    },
+                    params=[
+                        ("search", query),
+                        ("filter", "safetensors"),
+                        ("pipeline_tag", "text-generation"),
+                        ("sort", "downloads"),
+                        ("direction", "-1"),
+                        ("limit", "16"),
+                        ("expand[]", "safetensors"),
+                        ("expand[]", "config"),
+                        ("expand[]", "downloads"),
+                        ("expand[]", "likes"),
+                        ("expand[]", "tags"),
+                        ("expand[]", "gated"),
+                    ],
                     headers={"User-Agent": "Strata-Desktop/1.0"},
                 )
                 if resp.status_code == 200:
@@ -704,19 +850,20 @@ def create_ui_app(
                             continue
                         seen.add(repo_id.lower())
                         c = cached_by_name.get(repo_id.lower())
+                        specs = _extract_hf_model_specs(item, repo_id)
                         tags = [t for t in (item.get("tags") or []) if t in ("safetensors", "conversational", "qwen2", "llama", "mistral", "gemma", "deepseek", "code")][:4]
+                        dl = int(item.get("downloads") or 0)
+                        lk = int(item.get("likes") or 0)
                         hf_matches.append(
                             {
                                 "repo": repo_id,
                                 "title": repo_id.split("/")[-1],
-                                "params": "HF Hub",
-                                "size_hint": "safetensors",
-                                "layers": 0,
+                                **specs,
                                 "tags": tags or ["safetensors"],
-                                "desc_en": f"HuggingFace model · {int(item.get('downloads') or 0):,} downloads",
-                                "desc_ru": f"Модель HuggingFace · {int(item.get('downloads') or 0):,} скачиваний",
-                                "downloads": int(item.get("downloads") or 0),
-                                "likes": int(item.get("likes") or 0),
+                                "desc_en": f"HuggingFace Hub · {dl:,} downloads · {lk:,} likes",
+                                "desc_ru": f"HuggingFace Hub · {dl:,} скачиваний · {lk:,} лайков",
+                                "downloads": dl,
+                                "likes": lk,
                                 "gated": bool(item.get("gated")),
                                 "cached": bool(c and c.get("bytes", 0) > 1024 * 1024),
                                 "cached_human": c["human"] if c else None,

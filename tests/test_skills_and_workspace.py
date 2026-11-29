@@ -238,6 +238,8 @@ async def test_model_search_and_comfyui_workflow_execution(tmp_path: Path):
                         "downloads": 950000,
                         "likes": 4200,
                         "tags": ["safetensors", "mistral"],
+                        "safetensors": {"parameters": {"BF16": 7248023552}, "total": 7248023552},
+                        "config": {"architectures": ["MistralForCausalLM"], "num_hidden_layers": 32, "max_position_embeddings": 32768},
                         "private": False,
                         "gated": False,
                     }
@@ -262,10 +264,15 @@ async def test_model_search_and_comfyui_workflow_execution(tmp_path: Path):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=ui_app), base_url="http://ui.local"
         ) as ui_client:
-            # 1. Search models returns both curated & mocked HF Hub without error
+            # 1. Search models returns both curated & mocked HF Hub with real weights/specs
             sr = (await ui_client.get("/api/models/search", params={"q": "mistral"})).json()
             assert sr["error"] is None
-            assert any(m["repo"] == "mistralai/Mistral-7B-Instruct-v0.3" for m in sr["huggingface"])
+            m_hit = next(m for m in sr["huggingface"] if m["repo"] == "mistralai/Mistral-7B-Instruct-v0.3")
+            assert m_hit["params"] == "7.25B"
+            assert "GB" in m_hit["weights_human"]
+            assert m_hit["precision"] == "BF16"
+            assert m_hit["layers"] == 32
+            assert m_hit["context_len"] == "32K"
 
             # 2. Run a real 4-node DAG: workspace_file + prompt -> text_combine -> llm_sampler -> output_preview
             wf_resp = await ui_client.post(

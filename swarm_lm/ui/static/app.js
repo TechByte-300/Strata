@@ -675,67 +675,30 @@ document.getElementById("btn-confirm-ok").addEventListener("click", async () => 
 });
 
 // ============================================================
-// MODEL LOGOS (Crisp, Geometrically Accurate Brand SVGs)
+// REAL OFFICIAL MODEL LOGOS (Local official brand SVGs + HF org avatars)
 // ============================================================
 
-function getModelLogoHtml(modelName, size = 28) {
+function getModelLogoSrc(modelName) {
   const n = (modelName || "").toLowerCase();
-  const iconSz = Math.round(size * 0.68);
-  const wrap = (title, svgHtml) =>
-    `<span class="model-logo-badge" style="width:${size}px;height:${size}px;" title="${escapeHtml(title)}">${svgHtml}</span>`;
+  if (n.includes("qwen")) return "/static/logos/qwen.svg";
+  if (n.includes("deepseek")) return "/static/logos/deepseek.svg";
+  if (n.includes("llama") || n.includes("meta-llama")) return "/static/logos/meta.svg";
+  if (n.includes("mistral") || n.includes("mixtral")) return "/static/logos/mistral.svg";
+  if (n.includes("gemma") || n.startsWith("google/")) return "/static/logos/gemma.svg";
+  if (n.includes("phi") || n.startsWith("microsoft/")) return "/static/logos/microsoft.svg";
+  if (n.includes("smol") || n.startsWith("huggingfacetb/")) return "/static/logos/huggingface.svg";
+  if (n.includes("flux") || n.startsWith("black-forest-labs/")) return "/static/logos/flux.svg";
+  if (n.includes("stability") || n.includes("sd-") || n.includes("sdxl")) return "/static/logos/stability.svg";
+  if (n.includes("openai") || n.includes("gpt")) return "/static/logos/openai.svg";
+  if (n.includes("claude") || n.includes("anthropic")) return "/static/logos/anthropic.svg";
+  if (n.includes("cohere") || n.includes("command-r")) return "/static/logos/cohere.svg";
+  return "/static/strata-icon.svg";
+}
 
-  if (n.includes("qwen")) {
-    return wrap(
-      "Qwen",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.604 1.34c.393.69.784 1.382 1.174 2.075a.18.18 0 00.157.091h5.552c.174 0 .322.11.446.327l1.454 2.57c.19.337.24.478.024.837-.26.43-.513.864-.76 1.3l-.367.658c-.106.196-.223.28-.04.512l2.652 4.637c.172.301.111.494-.043.77-.437.785-.882 1.564-1.335 2.34-.159.272-.352.375-.68.37-.777-.016-1.552-.01-2.327.016a.099.099 0 00-.081.05l-2.705 4.74c-.169.293-.38.363-.725.364-.997.003-2.002.004-3.017.002a.537.537 0 01-.465-.271l-1.335-2.323a.09.09 0 00-.083-.049H4.982c-.285.03-.553-.001-.805-.092l-1.603-2.77a.543.543 0 01-.002-.54l1.207-2.12a.198.198 0 000-.197L1.904 11.44l-.79-1.395c-.16-.31-.173-.496.095-.965.465-.813.927-1.625 1.387-2.436.132-.234.304-.334.584-.335h2.589a.124.124 0 00.107-.063l2.806-4.895a.488.488 0 01.422-.246c.524-.001 1.053 0 1.583-.006L11.704 1c.341-.003.724.032.9.34zm-3.432.403a.06.06 0 00-.052.03L6.254 6.788a.157.157 0 01-.135.078H3.253c-.056 0-.07.025-.041.074l5.81 10.156c.025.042.013.062-.034.063l-2.795.015a.218.218 0 00-.2.116l-1.32 2.31c-.044.078-.021.118.068.118l5.716.008c.046 0 .08.02.104.061l1.403 2.454c.046.081.092.082.139 0l5.006-8.76.783-1.382a.055.055 0 01.096 0l1.424 2.53a.122.122 0 00.107.062l2.763-.02a.04.04 0 00.035-.02.041.041 0 000-.04l-2.9-5.086a.108.108 0 010-.113l.293-.507 1.12-1.977c.024-.041.012-.062-.035-.062H9.2c-.059 0-.073-.026-.043-.077l1.434-2.505a.107.107 0 000-.114L9.225 1.774a.06.06 0 00-.053-.031zm6.29 8.02c.046 0 .058.02.034.06l-.832 1.465-2.613 4.585a.056.056 0 01-.05.029.058.058 0 01-.05-.029L8.498 9.841c-.02-.034-.01-.052.028-.054l.216-.012 6.722-.012z" fill="#7C74FF"/></svg>`
-    );
-  }
-  if (n.includes("deepseek")) {
-    return wrap(
-      "DeepSeek",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M22.34 5.93c-.45-.3-.82-.12-1.17.16-.45.35-.88.72-1.43.89-.86.26-1.64-.04-2.34-.54-.55-.39-1.08-.8-1.71-1.05-1.05-.42-2.12-.36-3.15.08-.44.19-.85.44-1.26.67-.31.18-.62.3-.99.21-.39-.1-.76-.27-1.15-.35-1.19-.24-2.18.23-2.97 1.07-.32.34-.59.73-.89 1.09-.24.28-.53.47-.91.47-.42 0-.77-.19-1.08-.44-.41-.32-.81-.66-1.25-.95-.38-.25-.78-.24-1.03.11-.24.33-.19.72-.06 1.08.28.76.62 1.49.94 2.23.22.52.27 1.04.06 1.57-.32.8-.49 1.63-.44 2.51.12 2.25 1.38 3.93 3.45 4.86 1.56.7 3.22.86 4.91.7 2.59-.24 4.84-1.25 6.76-3.02 1.67-1.54 2.81-3.42 3.35-5.64.26-1.07.37-2.16.21-3.26-.08-.54-.21-1.06-.86-1.39zM16.1 11.4c-.52 0-.94-.42-.94-.94 0-.52.42-.94.94-.94.52 0 .94.42.94.94 0 .52-.42.94-.94.94z" fill="#5A78FF"/></svg>`
-    );
-  }
-  if (n.includes("llama") || n.includes("meta")) {
-    return wrap(
-      "Meta Llama",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M6.897 4h-.024l-.031 2.615h.022c1.715 0 3.046 1.357 5.94 6.246l.175.297.012.02 1.62-2.438-.012-.019a48.763 48.763 0 00-1.098-1.716 28.01 28.01 0 00-1.175-1.629C10.413 4.932 8.812 4 6.896 4z" fill="#2196FF"/><path d="M6.873 4C4.95 4.01 3.247 5.258 2.02 7.17l-.01.017 2.254 1.231.011-.017c.718-1.083 1.61-1.774 2.568-1.785h.021L6.896 4h-.023z" fill="#2196FF"/><path d="M2.019 7.17l-.011.017C1.2 8.447.598 9.995.274 11.664l-.005.022 2.534.6.004-.022c.27-1.467.786-2.828 1.456-3.845l.011-.017L2.02 7.17z" fill="#2196FF"/><path d="M2.807 12.264l-2.533-.6-.005.022c-.177.918-.267 1.851-.269 2.786v.023l2.598.233v-.023a12.591 12.591 0 01.21-2.44z" fill="#2196FF"/><path d="M3.27 16.89c-.284-.31-.484-.756-.589-1.328l-.004-.021-2.535.585.004.021c.192 1.01.568 1.85 1.106 2.487l.014.017 2.018-1.745z" fill="#2196FF"/><path d="M10.78 9.654c-1.528 2.35-2.454 3.825-2.454 3.825-2.035 3.2-2.739 3.917-3.871 3.917a1.545 1.545 0 01-1.186-.508l-2.017 1.744.014.017C2.01 19.518 3.058 20 4.356 20c1.963 0 3.374-.928 5.884-5.33l1.766-3.13a41.283 41.283 0 00-1.227-1.886z" fill="#2196FF"/><path d="M20.918 5.713C19.853 4.633 18.583 4 17.225 4c-1.432 0-2.637.787-3.723 1.944l-.016.016 1.382 1.24.016-.017c.715-.747 1.408-1.12 2.176-1.12.826 0 1.6.39 2.27 1.075l.015.016 1.589-1.425-.016-.016z" fill="#2196FF"/><path d="M23.998 14.125c-.06-3.467-1.27-6.566-3.064-8.396l-.016-.016-1.588 1.424.015.016c1.35 1.392 2.277 3.98 2.361 6.971v.023h2.292v-.022z" fill="#2196FF"/><path d="M18.308 16.517c-.456-.562-.99-1.365-1.698-2.528l-2.002-3.255-.012-.02-1.62 2.438.012.02 1.44 2.423c.682 1.132 1.36 2.133 2.047 2.848l.016.016 1.832-1.916-.015-.026z" fill="#0B74E5"/></svg>`
-    );
-  }
-  if (n.includes("mistral") || n.includes("mixtral")) {
-    return wrap(
-      "Mistral AI",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M3 4h3.6v3.2H3V4zm14.4 0H21v3.2h-3.6V4z" fill="#FFD800"/><path d="M3 7.2h7.2v3.2H3V7.2zm10.8 0H21v3.2h-7.2V7.2z" fill="#FFAF00"/><path d="M3 10.4h18v3.2H3v-3.2z" fill="#FF8205"/><path d="M3 13.6h3.6v3.2H3v-3.2zm7.2 0h3.6v3.2h-3.6v-3.2zm7.2 0H21v3.2h-3.6v-3.2z" fill="#FA500F"/><path d="M1.2 16.8h7.2V20H1.2v-3.2zm14.4 0h7.2V20h-7.2v-3.2z" fill="#E10500"/></svg>`
-    );
-  }
-  if (n.includes("smol") || n.includes("hugging")) {
-    return wrap(
-      "HuggingFace SmolLM",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.5" fill="#FFD21E"/><circle cx="9" cy="10" r="1.4" fill="#1A1714"/><circle cx="15" cy="10" r="1.4" fill="#1A1714"/><path d="M8.5 14c1 1.6 2.2 2.2 3.5 2.2s2.5-.6 3.5-2.2" stroke="#1A1714" stroke-width="1.8" stroke-linecap="round"/></svg>`
-    );
-  }
-  if (n.includes("gemma") || n.includes("google")) {
-    return wrap(
-      "Google Gemma",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" fill="#60A5FA"/></svg>`
-    );
-  }
-  if (n.includes("phi") || n.includes("microsoft")) {
-    return wrap(
-      "Microsoft Phi",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="8.5" height="8.5" rx="1.2" fill="#F25022"/><rect x="12.5" y="3" width="8.5" height="8.5" rx="1.2" fill="#7FBA00"/><rect x="3" y="12.5" width="8.5" height="8.5" rx="1.2" fill="#00A4EF"/><rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1.2" fill="#FFB900"/></svg>`
-    );
-  }
-  if (n.includes("sd") || n.includes("stable") || n.includes("flux") || n.includes("diffusion")) {
-    return wrap(
-      "Diffusion Model",
-      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><polygon points="12,2.5 21,19.5 3,19.5" stroke="#E05A3A" stroke-width="2" fill="rgba(224,90,58,0.18)"/><circle cx="12" cy="13.5" r="2.4" fill="#F3EFE6"/></svg>`
-    );
-  }
-  return wrap(
-    modelName || "Strata Model",
-    `<img src="/static/strata-icon.svg" width="${iconSz}" height="${iconSz}" alt="" style="border-radius:4px;display:block;" />`
-  );
+function getModelLogoHtml(modelName, size = 32) {
+  const src = getModelLogoSrc(modelName);
+  const iconSz = Math.round(size * 0.68);
+  return `<span class="model-logo-badge" style="width:${size}px;height:${size}px;" title="${escapeHtml(modelName || "Model")}"><img src="${src}" width="${iconSz}" height="${iconSz}" alt="" style="display:block;object-fit:contain;" onerror="this.onerror=null;this.src='/static/strata-icon.svg';" /></span>`;
 }
 
 // ============================================================
@@ -1352,12 +1315,27 @@ function renderModelCardsInto(grid, list) {
         actionBtn = `<button type="button" class="btn ${m.cached ? "secondary" : "primary"} xs" data-load-model="${escapeHtml(m.repo)}" ${isLoadingNow ? "disabled" : ""}>${escapeHtml(m.cached ? t("load_cached_btn") : t("load_btn"))}</button>`;
       }
 
+      const weightsTxt = m.cached_human || m.weights_human || m.size_hint || "safetensors";
+      const precisionTxt = m.precision || "BF16";
+      const vramTxt = m.vram_hint || "—";
+      const ctxPart = m.context_len ? `${m.context_len} ctx` : "";
+      const layersPart = m.layers ? `${m.layers}L` : "";
+      const archPart = m.arch ? m.arch.replace(/ForCausalLM$/i, "") : "";
+
+      const specsRow = `
+        <div class="model-specs-grid mono">
+          <div class="spec-pill"><span>${isRu() ? "Веса" : "Weights"}</span><strong>${escapeHtml(weightsTxt)}</strong></div>
+          <div class="spec-pill"><span>${isRu() ? "Параметры" : "Params"}</span><strong>${escapeHtml(m.params || "LLM")}</strong></div>
+          <div class="spec-pill"><span>${isRu() ? "Формат" : "Format"}</span><strong>${escapeHtml(precisionTxt)} · safetensors</strong></div>
+          <div class="spec-pill"><span>RAM/VRAM</span><strong>${escapeHtml(vramTxt)}</strong></div>
+        </div>`;
+
       return `
         <div class="skill-card">
           <div>
             <div class="skill-card-top">
               <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-                ${getModelLogoHtml(m.repo, 30)}
+                ${getModelLogoHtml(m.repo, 36)}
                 <div style="min-width:0;">
                   <div class="skill-name truncate">${escapeHtml(m.title)}</div>
                   <div class="muted mono truncate" style="font-size:11px;">${escapeHtml(m.repo)}</div>
@@ -1366,10 +1344,11 @@ function renderModelCardsInto(grid, list) {
               ${cacheBadge}
             </div>
             <p class="skill-prompt">${escapeHtml(desc || "")}</p>
+            ${specsRow}
             ${tags ? `<div class="skill-tags">${tags}</div>` : ""}
           </div>
           <div class="skill-card-foot">
-            <span class="muted mono">${escapeHtml(m.params)}${m.layers ? ` · ${m.layers}L` : ""}</span>
+            <span class="muted mono">${escapeHtml([layersPart, ctxPart, archPart].filter(Boolean).join(" · ") || "safetensors")}</span>
             ${actionBtn}
           </div>
         </div>`;
@@ -1674,8 +1653,8 @@ function renderLobby(data) {
         .join("");
 
       const metaText = isRu()
-        ? `${manifest.name} · Пиров: ${m.active_seeds ?? 0} · ${total} слоёв · SHA-256`
-        : `${manifest.name} · Peers: ${m.active_seeds ?? 0} · ${total} layers · SHA-256`;
+        ? `${manifest.name} · ${manifest.architecture} · ${total} слоёв · d=${manifest.hidden_size} · Пиров: ${m.active_seeds ?? 0} · SHA-256`
+        : `${manifest.name} · ${manifest.architecture} · ${total} layers · d=${manifest.hidden_size} · Peers: ${m.active_seeds ?? 0} · SHA-256`;
 
       const progLeft = isRu()
         ? `Покрытие ${pct}% (${covered} из ${total} слоёв)`
