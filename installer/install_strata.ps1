@@ -2,8 +2,9 @@
 .SYNOPSIS
     Strata — Transparent Open-Source Windows Installer
 .DESCRIPTION
-    Installs Strata into %LOCALAPPDATA%\Strata, creates an isolated Python venv via uv/python,
-    generates Start Menu & Desktop shortcuts, and launches Strata in native --desktop mode.
+    Installs Strata into %LOCALAPPDATA%\Strata, creates an isolated Python 3.12 venv,
+    provisions a single-process native Strata.exe host (zero child python.exe processes),
+    generates Start Menu & Desktop shortcuts, and launches Strata Desktop.
 #>
 
 param(
@@ -20,6 +21,21 @@ Write-Host ""
 Write-Host "=== Strata Desktop Installer ===" -ForegroundColor Cyan
 Write-Host "Target directory: $InstallDir"
 
+# Stop any previously running Strata / stale swarm_lm processes before upgrading
+try {
+    $stale = Get-CimInstance Win32_Process | Where-Object {
+        ($_.Name -eq "Strata.exe") -or
+        (($_.Name -like "python*") -and ($_.CommandLine -match "run_swarm\.py|swarm_lm\."))
+    }
+    if ($stale) {
+        Write-Host "[0/3] Stopping running Strata instance before upgrade..." -ForegroundColor Gray
+        foreach ($p in $stale) {
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Milliseconds 600
+    }
+} catch {}
+
 if (-not (Test-Path $InstallDir)) {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 }
@@ -30,7 +46,7 @@ $dstFull = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 if ($srcFull.ToLowerInvariant() -ne $dstFull.ToLowerInvariant()) {
     $excludeDirs = @(".venv", ".hf_cache", ".pytest_cache", "__pycache__", ".git", "dist", "build")
     Get-ChildItem -Path $SourceDir -Force | Where-Object {
-        $excludeDirs -notcontains $_.Name -and $_.Extension -ne ".db"
+        $excludeDirs -notcontains $_.Name -and $_.Extension -ne ".db" -and $_.Name -ne "strata.pid"
     } | ForEach-Object {
         $dest = Join-Path $InstallDir $_.Name
         if ($_.PSIsContainer) {
@@ -54,7 +70,7 @@ try {
             & $uvCmd.Source venv --python 3.12 .venv
             if ($LASTEXITCODE -ne 0) { throw "uv venv failed with exit code $LASTEXITCODE" }
         }
-        & $uvCmd.Source pip install --python ".venv\Scripts\python.exe" -e .
+        & $uvCmd.Source pip install --python ".venv\Scripts\python.exe" --reinstall-package strata -e .
         if ($LASTEXITCODE -ne 0) { throw "uv pip install failed with exit code $LASTEXITCODE" }
     } else {
         Write-Host "[1/3] Setting up Python venv + pip..." -ForegroundColor Gray
@@ -80,6 +96,7 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "python -m venv failed with exit code $LASTEXITCODE" }
         }
         & ".\.venv\Scripts\python.exe" -m pip install --upgrade pip
+        & ".\.venv\Scripts\python.exe" -m pip install --force-reinstall --no-deps -e .
         & ".\.venv\Scripts\python.exe" -m pip install -e .
         if ($LASTEXITCODE -ne 0) { throw "pip install -e . failed with exit code $LASTEXITCODE" }
     }
@@ -89,51 +106,73 @@ try {
     Pop-Location
 }
 
-# Create silent VBS launcher so Desktop window opens without a console flash
-Write-Host "[2/3] Creating launcher & shortcuts..." -ForegroundColor Gray
+# Provision single-process native Strata.exe directly inside .venv\Scripts (eliminates uv trampoline & python.exe in Task Manager!)
+Write-Host "[2/3] Creating native Strata.exe launcher & shortcuts..." -ForegroundColor Gray
+$venvScripts = Join-Path $InstallDir ".venv\Scripts"
+$pyvenvCfg = Join-Path $InstallDir ".venv\pyvenv.cfg"
+$strataExe = Join-Path $venvScripts "Strata.exe"
+
+$baseHome = $null
+if (Test-Path $pyvenvCfg) {
+    $homeLine = Get-Content $pyvenvCfg | Where-Object { $_ -match '^\s*home\s*=' } | Select-Object -First 1
+    if ($homeLine) {
+        $baseHome = ($homeLine -replace '^\s*home\s*=\s*', '').Trim()
+    }
+}
+
+if ($baseHome -and (Test-Path (Join-Path $baseHome "pythonw.exe"))) {
+    Copy-Item (Join-Path $baseHome "pythonw.exe") $strataExe -Force
+    foreach ($dll in @("python3.dll", "python312.dll", "python313.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+        $srcDll = Join-Path $baseHome $dll
+        if (Test-Path $srcDll) {
+            Copy-Item $srcDll (Join-Path $venvScripts $dll) -Force
+        }
+    }
+} else {
+    $strataExe = Join-Path $venvScripts "pythonw.exe"
+}
+
+# Clean up legacy VBS launcher if present
+$oldVbs = Join-Path $InstallDir "Strata.vbs"
+if (Test-Path $oldVbs) { Remove-Item $oldVbs -Force -ErrorAction SilentlyContinue }
+
 $launcherCmd = Join-Path $InstallDir "launch_strata.cmd"
 @"
 @echo off
 cd /d "%~dp0"
-".venv\Scripts\pythonw.exe" run_swarm.py --mode $Mode --dtype int8 --desktop
+start "" "$strataExe" run_swarm.py --mode $Mode --dtype int8 --desktop
 "@ | Set-Content -Path $launcherCmd -Encoding ASCII
 
-$launcherVbs = Join-Path $InstallDir "Strata.vbs"
-@"
-Set WshShell = CreateObject("WScript.Shell")
-WshShell.CurrentDirectory = "$InstallDir"
-WshShell.Run """$InstallDir\.venv\Scripts\pythonw.exe"" run_swarm.py --mode $Mode --dtype int8 --desktop", 0, False
-"@ | Set-Content -Path $launcherVbs -Encoding ASCII
-
-$wsh = New-Object -ComObject WScript.Shell
+$launchArgs = "run_swarm.py --mode $Mode --dtype int8 --desktop"
 $iconPath = Join-Path $InstallDir "swarm_lm\ui\static\strata-icon.ico"
+$wsh = New-Object -ComObject WScript.Shell
 
-# Start Menu shortcut
+# Start Menu shortcut (launches Strata.exe directly — no wscript, no console flash)
 $startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
 $startShortcut = $wsh.CreateShortcut((Join-Path $startMenuDir "Strata.lnk"))
-$startShortcut.TargetPath = "wscript.exe"
-$startShortcut.Arguments = "`"$launcherVbs`""
+$startShortcut.TargetPath = $strataExe
+$startShortcut.Arguments = $launchArgs
 $startShortcut.WorkingDirectory = $InstallDir
 $startShortcut.Description = "Strata — Distributed P2P AI Desktop"
-if (Test-Path $iconPath) { $startShortcut.IconLocation = "$iconPath,0" }
+if (Test-Path $iconPath) { $startShortcut.IconLocation = $iconPath }
 $startShortcut.Save()
 
 # Desktop shortcut
 if (-not $NoDesktopShortcut) {
     $desktopPath = [Environment]::GetFolderPath("Desktop")
     $deskShortcut = $wsh.CreateShortcut((Join-Path $desktopPath "Strata.lnk"))
-    $deskShortcut.TargetPath = "wscript.exe"
-    $deskShortcut.Arguments = "`"$launcherVbs`""
+    $deskShortcut.TargetPath = $strataExe
+    $deskShortcut.Arguments = $launchArgs
     $deskShortcut.WorkingDirectory = $InstallDir
     $deskShortcut.Description = "Strata — Distributed P2P AI Desktop"
-    if (Test-Path $iconPath) { $deskShortcut.IconLocation = "$iconPath,0" }
+    if (Test-Path $iconPath) { $deskShortcut.IconLocation = $iconPath }
     $deskShortcut.Save()
 }
 
 Write-Host "[3/3] Strata installed successfully!" -ForegroundColor Green
-Write-Host "Start Menu shortcut created: Strata"
+Write-Host "Launcher: $strataExe"
 
 if (-not $SkipLaunch) {
     Write-Host "Launching Strata Desktop..." -ForegroundColor Cyan
-    Start-Process "wscript.exe" -ArgumentList "`"$launcherVbs`""
+    Start-Process -FilePath $strataExe -ArgumentList $launchArgs -WorkingDirectory $InstallDir
 }

@@ -326,13 +326,13 @@ if __name__ == "__main__":
             model_id = TinyDemoTransformer(seed=42).build_manifest().model_id
         else:
             from pathlib import Path
-            from huggingface_hub import snapshot_download
+            from huggingface_hub import hf_hub_download
             from transformers import AutoConfig
             from swarm_lm.model_slice import _build_lightweight_hf_manifest
 
-            local_dir = Path(snapshot_download(repo_id=args.hf_model))
-            cfg = AutoConfig.from_pretrained(local_dir)
-            model_id = _build_lightweight_hf_manifest(args.hf_model, cfg, local_dir).model_id
+            cfg_path = Path(hf_hub_download(repo_id=args.hf_model, filename="config.json"))
+            cfg = AutoConfig.from_pretrained(cfg_path.parent)
+            model_id = _build_lightweight_hf_manifest(args.hf_model, cfg, cfg_path.parent).model_id
         layer_start, layer_end = _resolve_auto_layers(args.tracker, model_id, args.slice_size, args.secret)
     else:
         start_s, end_s = args.layers.split(":")

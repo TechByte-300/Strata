@@ -1,38 +1,227 @@
-"""One-command launcher for a local SwarmLM v1.0 cluster (auto-detects layers for any HF model)."""
+"""Single-process launcher for Strata Desktop & local P2P cluster (Tracker + Seeds + UI in ONE process)."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import os
-import subprocess
 import sys
+import threading
 import time
+import urllib.request
 from pathlib import Path
+from typing import Any
+
+import torch
+import uvicorn
+
+from swarm_lm.model_slice import HFLayerSlice, TinyLayerSlice
+from swarm_lm.seed_node import SeedRuntime, create_seed_app
+from swarm_lm.single_instance import SingleInstanceGuard, find_free_port
+from swarm_lm.tracker import TrackerState, create_tracker_app
+from swarm_lm.ui.server import create_ui_app
 
 
-def _compute_slices(num_layers: int, num_seeds: int, base_latency: float) -> list[tuple[str, int, str, bool, float]]:
+def _compute_slices(num_layers: int, num_seeds: int, base_latency: float) -> list[tuple[str, int, int, int, bool, float]]:
     """Split [0..num_layers) evenly across num_seeds + 1 backup seed covering the middle segment."""
-    slices: list[tuple[str, int, str, bool, float]] = []
+    slices: list[tuple[str, int, int, int, bool, float]] = []
     base = num_layers // num_seeds
     rem = num_layers % num_seeds
     cur = 0
-    mid_range = ""
+    mid_start, mid_end = 0, max(1, base)
 
     for i in range(num_seeds):
         span = base + (1 if i < rem else 0)
         nxt = cur + span
-        rng = f"{cur}:{nxt}"
-        slices.append((f"seed-{i + 1}", 5001 + i, rng, True, base_latency))
+        slices.append((f"seed-{i + 1}", 5001 + i, cur, nxt, True, base_latency))
         if i == num_seeds // 2:
-            mid_range = rng
+            mid_start, mid_end = cur, nxt
         cur = nxt
 
-    slices.append((f"seed-{num_seeds + 1}-backup", 5001 + num_seeds, mid_range, True, base_latency + 10.0))
+    slices.append((f"seed-{num_seeds + 1}-backup", 5001 + num_seeds, mid_start, mid_end, True, base_latency + 10.0))
     return slices
 
 
+class InProcessCluster:
+    """Runs Tracker, Seed nodes, and UI FastAPI servers in ONE background asyncio thread (zero child processes)."""
+
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        tracker_port: int = 5000,
+        ui_port: int = 8080,
+        mode: str = "demo",
+        hf_model: str = "HuggingFaceTB/SmolLM2-135M-Instruct",
+        num_seeds: int = 3,
+        latency_ms: float = 20.0,
+        dtype: str = "int8",
+        db_path: Path | None = None,
+        secret: str | None = None,
+    ) -> None:
+        self.host = host
+        self.tracker_port = find_free_port(host, tracker_port)
+        self.ui_port = find_free_port(host, ui_port)
+        if self.ui_port == self.tracker_port:
+            self.ui_port = find_free_port(host, self.ui_port + 1)
+
+        self.mode = mode
+        self.hf_model = hf_model
+        self.num_seeds = max(1, num_seeds)
+        self.latency_ms = latency_ms
+        self.dtype = dtype
+        self.db_path = db_path
+        self.secret = secret
+
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._servers: list[uvicorn.Server] = []
+        self._tracker_state: TrackerState | None = None
+        self._error: BaseException | None = None
+        self._ready_event = threading.Event()
+
+    @property
+    def tracker_url(self) -> str:
+        return f"http://127.0.0.1:{self.tracker_port}"
+
+    @property
+    def ui_url(self) -> str:
+        return f"http://127.0.0.1:{self.ui_port}"
+
+    def _make_server(self, app: Any, port: int) -> uvicorn.Server:
+        cfg = uvicorn.Config(
+            app,
+            host=self.host,
+            port=port,
+            log_level="error",
+            log_config=None,
+            access_log=False,
+        )
+        srv = uvicorn.Server(cfg)
+        srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+        return srv
+
+    async def _run_all(self) -> None:
+        if self.mode == "real":
+            from huggingface_hub import hf_hub_download
+            from transformers import AutoConfig
+
+            cfg_path = hf_hub_download(repo_id=self.hf_model, filename="config.json")
+            cfg = AutoConfig.from_pretrained(Path(cfg_path).parent)
+            num_layers = int(cfg.num_hidden_layers)
+        else:
+            num_layers = 6
+
+        self._tracker_state = TrackerState(db_path=self.db_path, secret=self.secret)
+        tracker_app = create_tracker_app(self._tracker_state)
+        tracker_srv = self._make_server(tracker_app, self.tracker_port)
+        self._servers.append(tracker_srv)
+
+        tasks: list[asyncio.Task[Any]] = [asyncio.create_task(tracker_srv.serve())]
+
+        # Wait for tracker socket to start listening
+        for _ in range(40):
+            if tracker_srv.started:
+                break
+            await asyncio.sleep(0.05)
+
+        device = "cuda" if (self.mode == "real" and torch.cuda.is_available()) else "cpu"
+        slices = _compute_slices(num_layers, self.num_seeds, self.latency_ms)
+        used_ports = {self.tracker_port, self.ui_port}
+
+        for node_id, pref_port, start_l, end_l, tee, lat in slices:
+            port = find_free_port(self.host, pref_port)
+            while port in used_ports:
+                port = find_free_port(self.host, port + 1)
+            used_ports.add(port)
+
+            if self.mode == "real":
+                layer_slice: TinyLayerSlice | HFLayerSlice = HFLayerSlice(
+                    self.hf_model, start_l, end_l, device=device
+                )
+            else:
+                layer_slice = TinyLayerSlice(start_l, end_l, device="cpu")
+
+            rt = SeedRuntime(
+                node_id=node_id,
+                url=f"http://127.0.0.1:{port}",
+                tracker_url=self.tracker_url,
+                layer_slice=layer_slice,
+                latency_ms=lat,
+                tee_enabled=tee,
+                secret=self.secret,
+            )
+            seed_srv = self._make_server(create_seed_app(rt), port)
+            self._servers.append(seed_srv)
+            tasks.append(asyncio.create_task(seed_srv.serve()))
+
+        ui_app = create_ui_app(
+            tracker_url=self.tracker_url,
+            mode=self.mode,
+            hf_model=self.hf_model,
+            tensor_dtype=self.dtype,
+            secret=self.secret,
+        )
+        ui_srv = self._make_server(ui_app, self.ui_port)
+        self._servers.append(ui_srv)
+        tasks.append(asyncio.create_task(ui_srv.serve()))
+
+        for _ in range(60):
+            if ui_srv.started:
+                break
+            await asyncio.sleep(0.05)
+
+        self._ready_event.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _thread_main(self) -> None:
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._run_all())
+        except BaseException as exc:
+            self._error = exc
+            self._ready_event.set()
+        finally:
+            with contextlib.suppress(Exception):
+                pending = asyncio.all_tasks(loop)
+                for t in pending:
+                    t.cancel()
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                loop.close()
+            if self._tracker_state is not None and self._tracker_state.db is not None:
+                with contextlib.suppress(Exception):
+                    self._tracker_state.db.close()
+
+    def start(self, timeout_sec: float = 25.0) -> None:
+        self._thread = threading.Thread(target=self._thread_main, name="strata-cluster", daemon=True)
+        self._thread.start()
+        self._ready_event.wait(timeout=timeout_sec)
+        if self._error is not None:
+            raise RuntimeError(f"Failed to start Strata cluster: {self._error}") from self._error
+
+        # Confirm UI endpoint is responding
+        deadline = time.time() + min(10.0, timeout_sec)
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(f"{self.ui_url}/api/status", timeout=1.0) as r:
+                    if r.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.1)
+
+    def stop(self) -> None:
+        for srv in self._servers:
+            srv.should_exit = True
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Launch local SwarmLM v1.0 P2P cluster")
+    parser = argparse.ArgumentParser(description="Launch Strata Desktop / single-process P2P cluster")
     parser.add_argument("--mode", choices=["demo", "real"], default="demo")
     parser.add_argument("--hf-model", default="HuggingFaceTB/SmolLM2-135M-Instruct")
     parser.add_argument("--num-seeds", type=int, default=3, help="Number of primary layer segments")
@@ -45,158 +234,65 @@ def main() -> None:
     parser.add_argument(
         "--desktop",
         action="store_true",
-        help="Open native desktop application window (WebView2 / standalone app window)",
+        help="Open native desktop application window (pywebview WebView2)",
     )
     args = parser.parse_args()
 
-    # When launched via pythonw.exe (silent desktop shortcut), stdout/stderr are None and
-    # child uvicorn processes would crash on sys.stderr.isatty(). Redirect to strata.log
-    # and always spawn child services with python.exe + CREATE_NO_WINDOW.
-    log_path = Path(__file__).resolve().parent / "strata.log"
+    app_dir = Path(__file__).resolve().parent
+    log_path = app_dir / "strata.log"
     log_file = open(log_path, "a", encoding="utf-8", buffering=1)
     if sys.stdout is None:
         sys.stdout = log_file  # type: ignore[assignment]
     if sys.stderr is None:
         sys.stderr = log_file  # type: ignore[assignment]
 
-    worker_python = sys.executable
-    if os.name == "nt" and worker_python.lower().endswith("pythonw.exe"):
-        candidate = Path(worker_python).with_name("python.exe")
-        if candidate.exists():
-            worker_python = str(candidate)
-
-    popen_kwargs: dict[str, object] = {}
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    # Single-instance guard: if Strata is already running, prompt user to close & restart or focus existing
+    guard = SingleInstanceGuard(app_dir=app_dir, ui_port=args.ui_port)
     if args.desktop:
-        popen_kwargs["stdout"] = log_file
-        popen_kwargs["stderr"] = log_file
+        if not guard.acquire(window_title="Strata"):
+            log_file.close()
+            return
 
-    hf_cache_dir = Path(__file__).resolve().parent / ".hf_cache"
-    hf_cache_dir.mkdir(parents=True, exist_ok=True)
-    child_env = os.environ.copy()
-    child_env["HF_HOME"] = str(hf_cache_dir)
-    os.environ["HF_HOME"] = str(hf_cache_dir)
+    cluster = InProcessCluster(
+        host=args.host,
+        tracker_port=5000,
+        ui_port=args.ui_port,
+        mode=args.mode,
+        hf_model=args.hf_model,
+        num_seeds=args.num_seeds,
+        latency_ms=args.latency_ms,
+        dtype=args.dtype,
+        db_path=app_dir / args.db,
+        secret=args.secret,
+    )
 
-    if args.mode == "real":
-        print(f"[Strata] Читаю конфиг модели {args.hf_model} (без скачивания всех весов) ...")
-        from huggingface_hub import hf_hub_download
-        from transformers import AutoConfig
-
-        cfg_path = hf_hub_download(repo_id=args.hf_model, filename="config.json")
-        cfg = AutoConfig.from_pretrained(Path(cfg_path).parent)
-        num_layers = int(cfg.num_hidden_layers)
-        print(f"[Strata] Модель готова: {num_layers} слоёв, точечная многопоточная загрузка шардов активна.")
-    else:
-        num_layers = 6
-
-    slices = _compute_slices(num_layers, max(1, args.num_seeds), args.latency_ms)
-    tracker_url = f"http://127.0.0.1:5000"
-    db_path = str(Path(__file__).resolve().parent / args.db)
-
-    procs: list[subprocess.Popen[bytes]] = []
     try:
-        tracker_cmd = [
-            worker_python,
-            "-m",
-            "swarm_lm.tracker",
-            "--host",
-            args.host,
-            "--port",
-            "5000",
-            "--db",
-            db_path,
-        ]
-        if args.secret:
-            tracker_cmd += ["--secret", args.secret]
-        print(f"[Strata] Starting Tracker on http://{args.host}:5000 (DB: {args.db}) ...")
-        procs.append(subprocess.Popen(tracker_cmd, env=child_env, **popen_kwargs))  # type: ignore[arg-type]
-        time.sleep(1.5)
+        print(f"[Strata] Starting in-process cluster (Tracker :{cluster.tracker_port}, UI :{cluster.ui_port}) ...")
+        cluster.start(timeout_sec=30.0)
+        print(f"[Strata] Ready at {cluster.ui_url} (PID={os.getpid()})")
 
-        for node_id, port, layers, tee, lat in slices:
-            cmd = [
-                worker_python,
-                "-m",
-                "swarm_lm.seed_node",
-                "--node-id",
-                node_id,
-                "--host",
-                args.host,
-                "--advertise-url",
-                f"http://127.0.0.1:{port}",
-                "--port",
-                str(port),
-                "--tracker",
-                tracker_url,
-                "--layers",
-                layers,
-                "--mode",
-                args.mode,
-                "--hf-model",
-                args.hf_model,
-                "--latency-ms",
-                str(lat),
-            ]
-            if tee:
-                cmd.append("--tee")
-            if args.secret:
-                cmd += ["--secret", args.secret]
-            print(f"[Strata] Starting {node_id} (layers {layers}) on port {port} ...")
-            procs.append(subprocess.Popen(cmd, env=child_env, **popen_kwargs))  # type: ignore[arg-type]
-
-        time.sleep(2.5 if args.mode == "demo" else 4.0)
-        ui_cmd = [
-            worker_python,
-            "-m",
-            "swarm_lm.ui.server",
-            "--host",
-            args.host,
-            "--port",
-            str(args.ui_port),
-            "--tracker",
-            tracker_url,
-            "--mode",
-            args.mode,
-            "--hf-model",
-            args.hf_model,
-            "--dtype",
-            args.dtype,
-        ]
-        if args.secret:
-            ui_cmd += ["--secret", args.secret]
-        print(f"[Strata] Starting All-in-One UI on http://{args.host}:{args.ui_port} ...")
-        procs.append(subprocess.Popen(ui_cmd, env=child_env, **popen_kwargs))  # type: ignore[arg-type]
-
-        ui_url = f"http://127.0.0.1:{args.ui_port}"
         if args.desktop:
             from swarm_lm.desktop import launch_desktop_window
 
-            print(f"\n>>> Launching Strata Desktop ({ui_url}) ...")
-            t0 = time.time()
-            app_proc = launch_desktop_window(ui_url, title="Strata")
+            app_proc = launch_desktop_window(cluster.ui_url, title="Strata")
             if app_proc is not None:
-                procs.append(app_proc)
                 app_proc.wait()
-                # If Edge/Chrome handed off to an existing browser process and exited
-                # immediately (<3s), keep the local backend alive so the window works!
-                if (time.time() - t0) < 3.0:
-                    while True:
-                        time.sleep(1.0)
             return
 
-        print(f"\n>>> SwarmLM v1.0 готов! Открой: {ui_url} (или запусти с --desktop для окна приложения)\n")
+        print(f"\n>>> Strata ready! Open: {cluster.ui_url} (or run with --desktop)\n")
         while True:
             time.sleep(1.0)
     except KeyboardInterrupt:
-        print("\n[SwarmLM] Останавливаю все узлы...")
+        print("\n[Strata] Shutting down...")
     finally:
-        for p in procs:
-            p.terminate()
-        for p in procs:
-            try:
-                p.wait(timeout=3)
-            except Exception:
-                p.kill()
+        cluster.stop()
+        guard.release()
+        with contextlib.suppress(Exception):
+            log_file.flush()
+            log_file.close()
+        if args.desktop:
+            # Ensure zero lingering background/WebView2 threads keep a zombie process in Task Manager
+            os._exit(0)
 
 
 if __name__ == "__main__":

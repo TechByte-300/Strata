@@ -23,7 +23,7 @@ namespace StrataInstaller
 
         public InstallerForm()
         {
-            Text = "Strata 0.1.5 Setup";
+            Text = "Strata 0.1.6 Setup";
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
             ClientSize = new Size(520, 390);
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -44,7 +44,7 @@ namespace StrataInstaller
 
             var subtitle = new Label
             {
-                Text = "Decentralized P2P distributed LLM client (v0.1.5)",
+                Text = "Decentralized P2P distributed LLM client (v0.1.6)",
                 Font = new Font("Segoe UI", 9f),
                 Location = new Point(25, 50),
                 AutoSize = true,

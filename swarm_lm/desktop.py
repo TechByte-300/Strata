@@ -117,6 +117,8 @@ def launch_desktop_window(
             window.events.shown += _on_shown
 
         start_kwargs: dict[str, object] = {}
+        if sys.platform == "win32":
+            start_kwargs["gui"] = "edgechromium"
         icon_file = _APP_ICON_ICO if sys.platform == "win32" else _APP_ICON_PNG
         if icon_file.exists():
             try:
@@ -125,7 +127,11 @@ def launch_desktop_window(
             except Exception:
                 pass
 
-        webview.start(**start_kwargs)
+        try:
+            webview.start(**start_kwargs)
+        except Exception:
+            start_kwargs.pop("gui", None)
+            webview.start(**start_kwargs)
         return None
     except Exception as exc:
         print(f"[Desktop] pywebview unavailable ({exc}), falling back to app-mode window...")
