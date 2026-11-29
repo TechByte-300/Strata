@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/strata-banner.svg" alt="Strata — Decentralized P2P LLM Inference" width="100%" />
+</p>
+
 # Strata
 
 **Decentralized P2P distributed LLM inference for home PCs — BitTorrent-style layer sharding, local-edge privacy, onion routing, and zero-server discovery.**
