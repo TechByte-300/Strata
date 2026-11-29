@@ -8,11 +8,12 @@ import json
 import math
 import os
 import shutil
+import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Generic, Protocol, TypeVar
+from typing import Any, Callable, Generic, Protocol, TypeVar
 
 import torch
 import torch.nn as nn
@@ -418,6 +419,8 @@ def _download_file_parallel(
     chunk_size: int = 8 * 1024 * 1024,
     headers: dict[str, str] | None = None,
     transport: Any | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    log_cb: Callable[[str], None] | None = None,
 ) -> Path:
     """Download a file directly to disk using multi-threaded HTTP Range requests (minimal RAM)."""
     import httpx
@@ -429,6 +432,7 @@ def _download_file_parallel(
     if transport is not None:
         client_kwargs["transport"] = transport
 
+    t0 = time.monotonic()
     with httpx.Client(**client_kwargs) as client:
         head = client.head(url, headers=req_headers)
         head.raise_for_status()
@@ -436,11 +440,32 @@ def _download_file_parallel(
         accepts_ranges = "bytes" in (head.headers.get("accept-ranges") or "").lower()
 
         if dest.exists() and total_size > 0 and dest.stat().st_size == total_size:
+            if log_cb:
+                log_cb(f"Cache hit: {dest.name} ({_format_bytes(total_size)})")
+            if progress_cb:
+                progress_cb(total_size, total_size, dest.name)
             return dest
 
+        if log_cb:
+            size_lbl = _format_bytes(total_size) if total_size > 0 else "unknown size"
+            mode_lbl = f"{min(workers, max(1, total_size // max(1, chunk_size)))} streams" if (accepts_ranges and total_size >= chunk_size * 2 and workers > 1) else "single stream"
+            log_cb(f"Downloading {dest.name} ({size_lbl}, {mode_lbl})...")
+
         part = dest.with_suffix(dest.suffix + ".part")
+        downloaded = 0
+        last_report = 0.0
+        state_lock = threading.Lock()
+
+        def _report(delta: int) -> None:
+            nonlocal downloaded, last_report
+            with state_lock:
+                downloaded += delta
+                now = time.monotonic()
+                if progress_cb and (now - last_report >= 0.35 or (total_size > 0 and downloaded >= total_size)):
+                    last_report = now
+                    progress_cb(downloaded, total_size, dest.name)
+
         if accepts_ranges and total_size >= chunk_size * 2 and workers > 1:
-            # Pre-allocate target file so each worker writes directly to its offset on disk
             with open(part, "wb") as f:
                 f.truncate(total_size)
 
@@ -451,29 +476,44 @@ def _download_file_parallel(
                 ranges.append((offset, end))
                 offset = end + 1
 
-            def _fetch_range(byte_range: tuple[int, int]) -> None:
-                start, end = byte_range
-                hdrs = {**req_headers, "Range": f"bytes={start}-{end}"}
-                with httpx.Client(**client_kwargs) as worker_client:
-                    with worker_client.stream("GET", url, headers=hdrs) as resp:
-                        resp.raise_for_status()
-                        with open(part, "r+b") as wf:
-                            wf.seek(start)
+            write_lock = threading.Lock()
+            with open(part, "r+b") as shared_wf:
+                def _fetch_range(byte_range: tuple[int, int]) -> None:
+                    start, end = byte_range
+                    hdrs = {**req_headers, "Range": f"bytes={start}-{end}"}
+                    pos = start
+                    with httpx.Client(**client_kwargs) as worker_client:
+                        with worker_client.stream("GET", url, headers=hdrs) as resp:
+                            resp.raise_for_status()
                             for data in resp.iter_bytes(chunk_size=1024 * 1024):
                                 if data:
-                                    wf.write(data)
+                                    with write_lock:
+                                        shared_wf.seek(pos)
+                                        shared_wf.write(data)
+                                    pos += len(data)
+                                    _report(len(data))
 
-            with ThreadPoolExecutor(max_workers=min(workers, len(ranges))) as pool:
-                list(pool.map(_fetch_range, ranges))
+                with ThreadPoolExecutor(max_workers=min(workers, len(ranges))) as pool:
+                    list(pool.map(_fetch_range, ranges))
         else:
             with client.stream("GET", url, headers=req_headers) as resp:
                 resp.raise_for_status()
+                if total_size <= 0:
+                    total_size = int(resp.headers.get("content-length") or 0)
                 with open(part, "wb") as wf:
                     for data in resp.iter_bytes(chunk_size=1024 * 1024):
                         if data:
                             wf.write(data)
+                            _report(len(data))
 
     part.replace(dest)
+    elapsed = max(0.05, time.monotonic() - t0)
+    final_sz = total_size or downloaded
+    if progress_cb and final_sz > 0:
+        progress_cb(final_sz, final_sz, dest.name)
+    if log_cb:
+        speed_mb = (final_sz / (1024 * 1024)) / elapsed if final_sz > 0 else 0.0
+        log_cb(f"Downloaded {dest.name} ({_format_bytes(final_sz)} in {elapsed:.1f}s · {speed_mb:.1f} MB/s)")
     return dest
 
 
@@ -482,6 +522,8 @@ def _download_hf_shard_fast(
     filename: str,
     local_dir: Path,
     workers: int = 8,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    log_cb: Callable[[str], None] | None = None,
 ) -> Path:
     """Download a single HF shard using multi-threaded HTTP Range, with hf_hub_download fallback."""
     import huggingface_hub
@@ -493,11 +535,26 @@ def _download_hf_shard_fast(
             url = hf_hub_url(repo_id=repo_id, filename=filename)
             token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
             headers = {"Authorization": f"Bearer {token}"} if token else None
-            return _download_file_parallel(url=url, dest=dest, workers=workers, headers=headers)
-        except Exception:
-            pass
+            return _download_file_parallel(
+                url=url,
+                dest=dest,
+                workers=workers,
+                headers=headers,
+                progress_cb=progress_cb,
+                log_cb=log_cb,
+            )
+        except Exception as exc:
+            if log_cb:
+                log_cb(f"Parallel stream fallback for {filename} ({exc}); switching to hf_hub_download...")
 
-    return Path(huggingface_hub.hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(local_dir)))
+    path = Path(huggingface_hub.hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(local_dir)))
+    if log_cb:
+        try:
+            sz = path.stat().st_size
+            log_cb(f"Fetched {filename} via hf_hub_download ({_format_bytes(sz)})")
+        except OSError:
+            log_cb(f"Fetched {filename} via hf_hub_download")
+    return path
 
 
 def download_hf_shards(
@@ -506,6 +563,8 @@ def download_hf_shards(
     include_tokenizer: bool = False,
     cache_dir: str | Path | None = None,
     download_workers: int | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    log_cb: Callable[[str], None] | None = None,
 ) -> tuple[Path, dict[str, Path] | None]:
     """Download ONLY config + required safetensors shards using multi-threaded HTTP Range downloads."""
     from huggingface_hub import hf_hub_download, snapshot_download
@@ -515,10 +574,22 @@ def download_hf_shards(
     local_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Always download config.json
-    hf_hub_download(repo_id=model_name, filename="config.json", local_dir=str(local_dir))
+    if log_cb:
+        log_cb(f"Fetching config.json for {model_name}...")
+    try:
+        hf_hub_download(repo_id=model_name, filename="config.json", local_dir=str(local_dir))
+    except Exception as exc:
+        msg = str(exc)
+        if "404" in msg or "Entry Not Found" in msg or "config.json" in msg:
+            raise ValueError(
+                f"Repository '{model_name}' does not contain config.json (GGUF-only repos are not supported for safetensors P2P layer sharding — pick a safetensors repository)."
+            ) from exc
+        raise
 
     # 2. Download tokenizer files only for client edge model
     if include_tokenizer:
+        if log_cb:
+            log_cb("Fetching tokenizer files...")
         for fname in _OPTIONAL_TOKENIZER_FILES:
             try:
                 hf_hub_download(repo_id=model_name, filename=fname, local_dir=str(local_dir))
@@ -538,12 +609,16 @@ def download_hf_shards(
         weight_map: dict[str, str] = data.get("weight_map", {})
         needed_keys = [k for k in weight_map if any(k.startswith(p) for p in key_prefixes)]
         required_shards = select_required_shards(weight_map, needed_keys)
+        if log_cb:
+            log_cb(f"Sharded safetensors index found: downloading {len(required_shards)} required shard(s)")
         for shard_name in required_shards:
             _download_hf_shard_fast(
                 repo_id=model_name,
                 filename=shard_name,
                 local_dir=local_dir,
                 workers=workers,
+                progress_cb=progress_cb,
+                log_cb=log_cb,
             )
         resolved = {k: local_dir / v for k, v in weight_map.items() if v in required_shards}
         return local_dir, resolved
@@ -552,11 +627,15 @@ def download_hf_shards(
 
     # 4. Fallback for single-file safetensors models (e.g. SmolLM2-135M)
     try:
+        if log_cb:
+            log_cb("No shard index — fetching single model.safetensors...")
         single_path = _download_hf_shard_fast(
             repo_id=model_name,
             filename="model.safetensors",
             local_dir=local_dir,
             workers=workers,
+            progress_cb=progress_cb,
+            log_cb=log_cb,
         )
         from safetensors import safe_open
 
@@ -566,6 +645,8 @@ def download_hf_shards(
         pass
 
     # 5. Final fallback for legacy non-safetensors checkpoints
+    if log_cb:
+        log_cb("Falling back to full HuggingFace snapshot_download...")
     snap_dir = Path(snapshot_download(repo_id=model_name, local_dir=str(local_dir)))
     return snap_dir, _resolve_safetensors_map(snap_dir)
 
@@ -648,6 +729,8 @@ class HFEdgeModel:
         device: str = "cpu",
         tensor_dtype: str = "float16",
         cache_dir: str | Path | None = None,
+        progress_cb: Callable[[int, int, str], None] | None = None,
+        log_cb: Callable[[str], None] | None = None,
     ) -> None:
         from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
@@ -662,6 +745,8 @@ class HFEdgeModel:
             key_prefixes=edge_prefixes,
             include_tokenizer=True,
             cache_dir=cache_dir,
+            progress_cb=progress_cb,
+            log_cb=log_cb,
         )
         config = AutoConfig.from_pretrained(local_dir)
         self.config = config
@@ -795,6 +880,8 @@ class HFLayerSlice:
         max_sessions: int = 32,
         ttl_seconds: float = 300.0,
         cache_dir: str | Path | None = None,
+        progress_cb: Callable[[int, int, str], None] | None = None,
+        log_cb: Callable[[str], None] | None = None,
     ) -> None:
         from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -810,6 +897,8 @@ class HFLayerSlice:
             key_prefixes=layer_prefixes,
             include_tokenizer=False,
             cache_dir=cache_dir,
+            progress_cb=progress_cb,
+            log_cb=log_cb,
         )
         config = AutoConfig.from_pretrained(local_dir)
         self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)

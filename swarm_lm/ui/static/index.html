@@ -151,16 +151,25 @@
           <div id="update-bar-wrap" class="loading-bar-track hidden"><div id="update-bar-fill" class="loading-bar-fill" style="width:0%"></div></div>
         </div>
 
-        <!-- Model loading banner (dismissible on error) -->
+        <!-- Model loading banner (click to expand live logs; dismissible on error) -->
         <div id="loading-banner" class="loading-banner hidden">
-          <div class="loading-banner-top">
-            <span id="loading-banner-text">Loading model shards...</span>
-            <div style="display:flex;align-items:center;gap:8px;">
+          <div id="loading-banner-top" class="loading-banner-top" title="Click to toggle live loading logs">
+            <span id="loading-banner-text" class="truncate">Loading model shards...</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <span id="loading-logs-chip" class="loading-logs-chip mono">Logs ▾</span>
               <span id="loading-banner-pct" class="mono">0%</span>
+              <button type="button" id="btn-cancel-loading" class="btn danger-outline xs hidden" title="Cancel loading">Cancel</button>
               <button type="button" id="btn-dismiss-loading" class="banner-dismiss-btn hidden" title="Hide error">×</button>
             </div>
           </div>
           <div class="loading-bar-track"><div id="loading-bar-fill" class="loading-bar-fill" style="width:0%"></div></div>
+          <div id="loading-logs-panel" class="loading-logs-panel hidden">
+            <div class="loading-logs-head">
+              <span id="loading-logs-title" class="mono">Loading log</span>
+              <button type="button" id="btn-copy-load-logs" class="btn ghost xs">Copy</button>
+            </div>
+            <pre id="loading-logs-pre" class="loading-logs-pre mono"></pre>
+          </div>
         </div>
 
         <div id="offline-banner" class="offline-banner hidden">
@@ -685,7 +694,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px;">
                 <div>
                   <strong id="upd-box-title">App Updates (GitHub Releases)</strong>
-                  <span id="upd-current-ver" class="mono" style="margin-left:8px;color:var(--accent);">v1.0.12</span>
+                  <span id="upd-current-ver" class="mono" style="margin-left:8px;color:var(--accent);">v1.0.13</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
                   <button type="button" id="btn-check-update" class="btn secondary xs">Check for updates</button>

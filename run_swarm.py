@@ -129,7 +129,17 @@ class InProcessCluster:
             "message": "Ready" if mode == "demo" else "",
             "progress": 100 if mode == "demo" else 0,
             "error": None,
+            "logs": [],
         }
+
+    def _append_load_log(self, msg: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        line = f"[{ts}] {msg}"
+        logs = self.loading_state.setdefault("logs", [])
+        logs.append(line)
+        if len(logs) > 120:
+            del logs[:-120]
+        print(f"[Strata] {msg}")
 
     @property
     def tracker_url(self) -> str:
@@ -183,7 +193,9 @@ class InProcessCluster:
             progress=5,
             message=f"Preparing {clean_name}...",
             error=None,
+            logs=[],
         )
+        self._append_load_log(f"Load requested: {clean_name} (dtype={target_dtype})")
         self._load_task = asyncio.create_task(self._boot_real_model_and_seeds(clean_name, target_dtype))
         return dict(self.loading_state)
 
@@ -254,11 +266,12 @@ class InProcessCluster:
     async def _boot_real_model_and_seeds(self, model_name: str, dtype: str) -> None:
         """Download (if not cached) and load HuggingFace edge + layer slices on demand."""
         try:
+            self._append_load_log("Stopping previous local seed nodes (if any)...")
             await self._stop_existing_seeds()
             self.loading_state.update(
                 status="loading",
                 model_name=model_name,
-                progress=12,
+                progress=10,
                 message=f"Fetching config for {model_name}...",
                 error=None,
             )
@@ -269,29 +282,67 @@ class InProcessCluster:
 
                 local_dir = get_model_cache_dir() / _model_slug(model_name)
                 local_dir.mkdir(parents=True, exist_ok=True)
-                cfg_path = hf_hub_download(
-                    repo_id=model_name,
-                    filename="config.json",
-                    local_dir=str(local_dir),
-                )
+                self._append_load_log(f"Cache dir: {local_dir}")
+                try:
+                    cfg_path = hf_hub_download(
+                        repo_id=model_name,
+                        filename="config.json",
+                        local_dir=str(local_dir),
+                    )
+                except Exception as exc:
+                    msg = str(exc)
+                    if "404" in msg or "Entry Not Found" in msg or "config.json" in msg:
+                        raise ValueError(
+                            f"Repository '{model_name}' has no config.json (GGUF-only repo). "
+                            "Strata P2P layer sharding requires a safetensors HuggingFace repo."
+                        ) from exc
+                    raise
                 cfg = AutoConfig.from_pretrained(Path(cfg_path).parent)
-                return int(cfg.num_hidden_layers)
+                layers = int(getattr(cfg, "num_hidden_layers", 0) or getattr(getattr(cfg, "text_config", None), "num_hidden_layers", 0) or 0)
+                if layers <= 0:
+                    raise ValueError(f"Could not determine num_hidden_layers in config.json for {model_name}")
+                arch = getattr(cfg, "model_type", "unknown")
+                self._append_load_log(f"Config loaded: arch={arch}, layers={layers}")
+                return layers
 
             num_layers = await asyncio.to_thread(_fetch_num_layers)
             device = "cuda" if torch.cuda.is_available() else "cpu"
+            self._append_load_log(f"Compute device: {device}")
+
+            dl_start = time.monotonic()
+
+            def _make_progress_cb(base_pct: int, span_pct: int, phase: str):
+                def _cb(done_bytes: int, total_bytes: int, fname: str) -> None:
+                    frac = (done_bytes / total_bytes) if total_bytes > 0 else 0.0
+                    pct = min(base_pct + span_pct, base_pct + int(frac * span_pct))
+                    mb_done = done_bytes / (1024 * 1024)
+                    if total_bytes > 0:
+                        mb_tot = total_bytes / (1024 * 1024)
+                        elapsed = max(0.2, time.monotonic() - dl_start)
+                        spd = mb_done / elapsed
+                        msg = f"{phase}: {fname} ({mb_done:.0f} / {mb_tot:.0f} MB · {spd:.1f} MB/s)"
+                    else:
+                        msg = f"{phase}: {fname} ({mb_done:.0f} MB)"
+                    self.loading_state.update(progress=pct, message=msg)
+
+                return _cb
 
             self.loading_state.update(
-                progress=32,
+                progress=18,
                 message=f"Loading tokenizer & edge layers ({model_name})...",
             )
+            self._append_load_log(f"Loading edge model (embed_tokens + lm_head) for {model_name}...")
             edge_model = await asyncio.to_thread(
                 HFEdgeModel,
                 model_name,
                 device=device,
                 tensor_dtype=dtype,
+                progress_cb=_make_progress_cb(18, 30, "Edge"),
+                log_cb=self._append_load_log,
             )
             if self._ui_app is not None:
                 self._ui_app.state.set_edge_model(edge_model)
+            self._append_load_log("Edge model ready.")
 
             slices = _compute_slices(
                 num_layers,
@@ -302,10 +353,13 @@ class InProcessCluster:
             total_slices = len(slices)
 
             for idx, (node_id, pref_port, start_l, end_l, tee, lat) in enumerate(slices, start=1):
+                base_p = 50 + int(((idx - 1) / max(1, total_slices)) * 45)
+                span_p = max(5, int(45 / max(1, total_slices)))
                 self.loading_state.update(
-                    progress=32 + int((idx / max(1, total_slices)) * 64),
+                    progress=base_p,
                     message=f"Loading shard {idx}/{total_slices}: layers [{start_l}..{end_l})...",
                 )
+                self._append_load_log(f"Loading seed shard {idx}/{total_slices}: {node_id} layers [{start_l}..{end_l})...")
                 port = find_free_port(self.host, pref_port)
                 while port in self._used_ports:
                     port = find_free_port(self.host, port + 1)
@@ -317,6 +371,8 @@ class InProcessCluster:
                     start_l,
                     end_l,
                     device=device,
+                    progress_cb=_make_progress_cb(base_p, span_p, f"Shard {idx}/{total_slices}"),
+                    log_cb=self._append_load_log,
                 )
                 rt = SeedRuntime(
                     node_id=node_id,
@@ -331,6 +387,7 @@ class InProcessCluster:
                 self._servers.append(seed_srv)
                 self._seed_servers.append(seed_srv)
                 self._seed_tasks.append(asyncio.create_task(seed_srv.serve()))
+                self._append_load_log(f"Seed {node_id} serving on 127.0.0.1:{port}")
 
             self.loading_state.update(
                 status="ready",
@@ -339,8 +396,13 @@ class InProcessCluster:
                 message="Ready",
                 error=None,
             )
-            print(f"[Strata] Model ready: {model_name} ({num_layers} layers, dtype={dtype}, device={device})")
+            self._append_load_log(f"Model ready: {model_name} ({num_layers} layers, dtype={dtype}, device={device})")
+        except asyncio.CancelledError:
+            self._append_load_log(f"Loading cancelled by user for {model_name}.")
+            self.loading_state.update(status="idle", model_name=None, progress=0, message="", error=None)
+            raise
         except BaseException as exc:
+            self._append_load_log(f"ERROR: {exc}")
             self.loading_state.update(
                 status="error",
                 model_name=model_name,
@@ -348,7 +410,6 @@ class InProcessCluster:
                 message=f"Failed to load {model_name}: {exc}",
                 error=str(exc),
             )
-            print(f"[Strata] Failed to load model {model_name}: {exc}")
 
     async def _run_all(self) -> None:
         self._tracker_state = TrackerState(db_path=self.db_path, secret=self.secret)

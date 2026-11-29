@@ -1677,7 +1677,7 @@ function renderModelCardsInto(grid, list) {
                 ${getModelLogoHtml(m.repo, 38)}
                 <div style="min-width:0;flex:1;">
                   <div class="skill-name truncate" title="${escapeHtml(m.title)}">${escapeHtml(m.title)}</div>
-                  <div class="muted mono truncate" style="font-size:11px;" title="${escapeHtml(m.repo)}">${escapeHtml(m.repo)}</div>
+                  <a class="repo-link mono truncate" href="https://huggingface.co/${encodeURI(m.repo)}" target="_blank" rel="noopener noreferrer" title="https://huggingface.co/${escapeHtml(m.repo)}">${escapeHtml(m.repo)} ↗</a>
                 </div>
               </div>
               ${cacheBadge}
@@ -3695,19 +3695,43 @@ async function refreshStatus() {
 
     renderServerTabs(data);
 
-    // Loading progress banner (dismissible on error)
+    // Loading progress banner (click to toggle live logs; dismissible on error)
     const loadBanner = document.getElementById("loading-banner");
     const btnDismissLoad = document.getElementById("btn-dismiss-loading");
+    const btnCancelLoad = document.getElementById("btn-cancel-loading");
+    const logsPre = document.getElementById("loading-logs-pre");
+    const logsChip = document.getElementById("loading-logs-chip");
+    const logsPanel = document.getElementById("loading-logs-panel");
+    const loadLogs = Array.isArray(data.loading?.logs) ? data.loading.logs : [];
+    if (logsPre) {
+      const nextLogTxt =
+        loadLogs.length > 0
+          ? loadLogs.join("\n")
+          : (data.loading?.message || (isRu() ? "Ожидание логов загрузки..." : "Waiting for loading logs..."));
+      if (logsPre.textContent !== nextLogTxt) {
+        logsPre.textContent = nextLogTxt;
+        logsPre.scrollTop = logsPre.scrollHeight;
+      }
+    }
+    if (logsChip && logsPanel) {
+      const open = !logsPanel.classList.contains("hidden");
+      logsChip.textContent = isRu() ? (open ? "Логи ▴" : "Логи ▾") : (open ? "Logs ▴" : "Logs ▾");
+    }
+    if (btnCancelLoad) {
+      btnCancelLoad.textContent = isRu() ? "Отмена" : "Cancel";
+    }
     if (data.loading && data.loading.status === "loading") {
       dismissedLoadingErrKey = "";
       loadBanner.classList.remove("hidden");
       if (btnDismissLoad) btnDismissLoad.classList.add("hidden");
+      if (btnCancelLoad) btnCancelLoad.classList.remove("hidden");
       document.getElementById("loading-banner-text").textContent = data.loading.message || "Loading model...";
       const pct = Math.max(0, Math.min(100, Number(data.loading.progress || 0)));
       document.getElementById("loading-banner-pct").textContent = `${pct}%`;
       document.getElementById("loading-bar-fill").style.width = `${pct}%`;
     } else if (data.loading && data.loading.status === "error") {
       const errKey = String(data.loading.error || data.loading.message || "err");
+      if (btnCancelLoad) btnCancelLoad.classList.add("hidden");
       if (dismissedLoadingErrKey !== errKey) {
         loadBanner.classList.remove("hidden");
         if (btnDismissLoad) btnDismissLoad.classList.remove("hidden");
@@ -3716,6 +3740,7 @@ async function refreshStatus() {
         document.getElementById("loading-bar-fill").style.width = "100%";
       }
     } else {
+      if (btnCancelLoad) btnCancelLoad.classList.add("hidden");
       loadBanner.classList.add("hidden");
     }
 
@@ -3729,7 +3754,7 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.0.12"}`;
+    const appVer = `v${data.version || "1.0.13"}`;
     document.getElementById("mode-badge").textContent = appVer;
     const updCur = document.getElementById("upd-current-ver");
     if (updCur) updCur.textContent = appVer;
@@ -4487,6 +4512,32 @@ document.getElementById("btn-check-update")?.addEventListener("click", () => che
 document.getElementById("btn-dismiss-update")?.addEventListener("click", () => {
   dismissedUpdateVersion = lastStatus?.update?.latest_version || "dismissed";
   document.getElementById("update-banner")?.classList.add("hidden");
+});
+
+// Toggle live loading logs on clicking the loading bar
+document.getElementById("loading-banner-top")?.addEventListener("click", (e) => {
+  if (e.target.closest("button")) return;
+  const panel = document.getElementById("loading-logs-panel");
+  const chip = document.getElementById("loading-logs-chip");
+  if (!panel) return;
+  panel.classList.toggle("hidden");
+  const open = !panel.classList.contains("hidden");
+  if (chip) chip.textContent = isRu() ? (open ? "Логи ▴" : "Логи ▾") : (open ? "Logs ▴" : "Logs ▾");
+  const pre = document.getElementById("loading-logs-pre");
+  if (open && pre) pre.scrollTop = pre.scrollHeight;
+});
+
+document.getElementById("btn-cancel-loading")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  unloadModelFromWork(null, lastStatus?.loading?.model_name || null);
+});
+
+document.getElementById("btn-copy-load-logs")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const txt = document.getElementById("loading-logs-pre")?.textContent || "";
+  if (txt) {
+    navigator.clipboard.writeText(txt).then(() => showToast(t("copied")));
+  }
 });
 
 // ============================================================
