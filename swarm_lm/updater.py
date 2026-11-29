@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -13,12 +14,14 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 
 DEFAULT_GITHUB_REPO = os.environ.get("STRATA_UPDATE_REPO", "TechByte-300/Strata")
 GITHUB_API_BASE = "https://api.github.com"
+GITHUB_WEB_BASE = "https://github.com"
+REKOR_API_BASE = "https://rekor.sigstore.dev"
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 RELEASE_WORKFLOW_PATH = ".github/workflows/release.yml"
 
@@ -153,12 +156,92 @@ def verify_windows_authenticode(installer_path: str | Path) -> dict[str, Any]:
         return {"supported": True, "valid": False, "status": "Error", "error": str(exc)}
 
 
+async def _check_github_release_web_fallback(
+    client: httpx.AsyncClient,
+    clean_repo: str,
+    current_version: str,
+) -> dict[str, Any]:
+    """Fallback release discovery via github.com redirects + expanded_assets (avoids 60/hr API rate limits)."""
+    headers = {"User-Agent": f"Strata-Desktop/{current_version}"}
+    latest_url = f"{GITHUB_WEB_BASE}/{clean_repo}/releases/latest"
+    resp = await client.get(latest_url, headers=headers, follow_redirects=True)
+    if resp.status_code == 404:
+        return {
+            "checked_at": time.time(),
+            "current_version": current_version,
+            "latest_version": current_version,
+            "tag_name": f"v{current_version}",
+            "update_available": False,
+            "release_url": f"{GITHUB_WEB_BASE}/{clean_repo}/releases",
+            "release_name": "",
+            "release_notes": "",
+            "published_at": None,
+            "asset_name": None,
+            "asset_size": 0,
+            "download_url": None,
+            "sha256_url": None,
+            "sigstore_url": None,
+            "error": None,
+        }
+    resp.raise_for_status()
+    final_path = urlparse(str(resp.url)).path
+    m = re.search(r"/releases/tag/([^/?#]+)", final_path)
+    if not m:
+        raise ValueError(f"Could not determine latest release tag from {resp.url}")
+    tag = unquote(m.group(1)).strip()
+    latest_ver = tag.lstrip("vV") or current_version
+
+    # Scrape asset download links from GitHub's expanded_assets HTML fragment
+    assets_url = f"{GITHUB_WEB_BASE}/{clean_repo}/releases/expanded_assets/{tag}"
+    a_resp = await client.get(assets_url, headers=headers, follow_redirects=True)
+    assets: list[dict[str, Any]] = []
+    if a_resp.status_code == 200:
+        prefix = f"/{clean_repo}/releases/download/{tag}/"
+        pat = re.compile(re.escape(prefix) + r"([^\s\"<>']+)")
+        seen_names: set[str] = set()
+        for raw_name in pat.findall(a_resp.text):
+            fname = unquote(raw_name)
+            if fname in seen_names:
+                continue
+            seen_names.add(fname)
+            assets.append(
+                {
+                    "name": fname,
+                    "size": 0,
+                    "browser_download_url": f"{GITHUB_WEB_BASE}{prefix}{raw_name}",
+                }
+            )
+
+    installer_asset, sums_asset, sigstore_asset = _select_release_assets(assets)
+    available = is_newer_version(latest_ver, current_version)
+    return {
+        "checked_at": time.time(),
+        "current_version": current_version,
+        "latest_version": latest_ver,
+        "tag_name": tag or f"v{latest_ver}",
+        "update_available": available,
+        "release_url": f"{GITHUB_WEB_BASE}/{clean_repo}/releases/tag/{tag}",
+        "release_name": f"Strata {tag}",
+        "release_notes": "",
+        "published_at": None,
+        "asset_name": str(installer_asset.get("name")) if installer_asset else None,
+        "asset_size": int(installer_asset.get("size") or 0) if installer_asset else 0,
+        "download_url": str(installer_asset.get("browser_download_url")) if installer_asset else None,
+        "sha256_url": str(sums_asset.get("browser_download_url")) if sums_asset else None,
+        "sigstore_url": str(sigstore_asset.get("browser_download_url")) if sigstore_asset else None,
+        "error": None,
+    }
+
+
 async def check_github_release(
     current_version: str,
     repo: str = DEFAULT_GITHUB_REPO,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Query GitHub Releases latest endpoint and compare against `current_version`."""
+    """Query GitHub Releases latest endpoint and compare against `current_version`.
+
+    Falls back to github.com/releases/latest + expanded_assets if api.github.com returns 403/429 rate-limit.
+    """
     clean_repo = _validate_repo(repo)
     own_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=10.0, follow_redirects=True)
@@ -167,8 +250,13 @@ async def check_github_release(
         "Accept": "application/vnd.github+json",
         "User-Agent": f"Strata-Desktop/{current_version}",
     }
+    gh_token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
     try:
         resp = await client.get(url, headers=headers)
+        if resp.status_code in (403, 429):
+            return await _check_github_release_web_fallback(client, clean_repo, current_version)
         if resp.status_code == 404:
             return {
                 "checked_at": time.time(),
@@ -221,6 +309,88 @@ async def check_github_release(
             await client.aclose()
 
 
+def _convert_legacy_cosign_bundle(parsed_bundle: dict[str, Any], artifact_bytes: bytes) -> str:
+    """Convert a legacy Cosign bundle ({base64Signature, cert, rekorBundle}) into a Sigstore v0.3 Bundle JSON.
+
+    Fetches the Rekor Merkle inclusion proof from Rekor's public transparency log by `logIndex` so
+    `sigstore-python` 4.x can perform full cryptographic verification against Sigstore's TUF trust root.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    cert_raw = parsed_bundle.get("cert")
+    sig_b64 = parsed_bundle.get("base64Signature")
+    rekor = parsed_bundle.get("rekorBundle")
+    if not isinstance(cert_raw, str) or not isinstance(sig_b64, str) or not isinstance(rekor, dict):
+        raise ValueError("Malformed legacy Cosign bundle")
+
+    cert_pem = base64.b64decode(cert_raw)
+    cert_obj = x509.load_pem_x509_certificate(cert_pem)
+    cert_der_b64 = base64.b64encode(cert_obj.public_bytes(Encoding.DER)).decode("ascii")
+
+    payload = rekor.get("Payload") or {}
+    log_index = payload.get("logIndex")
+    log_id_hex = str(payload.get("logID") or "").strip()
+    body_b64 = str(payload.get("body") or "").strip()
+    integrated_time = payload.get("integratedTime")
+    if log_index is None or not log_id_hex or not body_b64:
+        raise ValueError("Legacy Cosign bundle is missing Rekor payload fields")
+
+    body_json = json.loads(base64.b64decode(body_b64).decode("utf-8"))
+    kind = str(body_json.get("kind") or "hashedrekord")
+    api_ver = str(body_json.get("apiVersion") or "0.0.1")
+
+    # Fetch inclusionProof from Rekor public log for this exact logIndex
+    r = httpx.get(
+        f"{REKOR_API_BASE}/api/v1/log/entries",
+        params={"logIndex": str(log_index)},
+        headers={"Accept": "application/json", "User-Agent": "Strata-Desktop-Updater/1.0"},
+        timeout=15.0,
+    )
+    r.raise_for_status()
+    entries = r.json()
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError(f"Rekor log entry not found for logIndex={log_index}")
+    entry = next(iter(entries.values()))
+    verif = entry.get("verification") or {}
+    inc = verif.get("inclusionProof")
+    if not isinstance(inc, dict):
+        raise ValueError(f"Rekor log entry {log_index} missing inclusionProof")
+
+    hashes_b64 = [base64.b64encode(bytes.fromhex(h)).decode("ascii") for h in (inc.get("hashes") or [])]
+    root_hash_b64 = base64.b64encode(bytes.fromhex(str(inc["rootHash"]))).decode("ascii")
+    tlog_entry: dict[str, Any] = {
+        "logIndex": str(log_index),
+        "logId": {"keyId": base64.b64encode(bytes.fromhex(log_id_hex)).decode("ascii")},
+        "kindVersion": {"kind": kind, "version": api_ver},
+        "integratedTime": str(integrated_time),
+        "inclusionProof": {
+            "logIndex": str(inc["logIndex"]),
+            "rootHash": root_hash_b64,
+            "treeSize": str(inc["treeSize"]),
+            "hashes": hashes_b64,
+            "checkpoint": {"envelope": str(inc["checkpoint"])},
+        },
+        "canonicalizedBody": body_b64,
+    }
+    if rekor.get("SignedEntryTimestamp"):
+        tlog_entry["inclusionPromise"] = {"signedEntryTimestamp": rekor["SignedEntryTimestamp"]}
+
+    art_digest_b64 = base64.b64encode(hashlib.sha256(artifact_bytes).digest()).decode("ascii")
+    v03_bundle = {
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {
+            "certificate": {"rawBytes": cert_der_b64},
+            "tlogEntries": [tlog_entry],
+        },
+        "messageSignature": {
+            "messageDigest": {"algorithm": "SHA2_256", "digest": art_digest_b64},
+            "signature": sig_b64,
+        },
+    }
+    return json.dumps(v03_bundle)
+
+
 def verify_sigstore_bundle(
     artifact_path: str | Path,
     bundle_json: str,
@@ -229,6 +399,7 @@ def verify_sigstore_bundle(
 ) -> dict[str, Any]:
     """Verify a Sigstore bundle (.sigstore.json) pinned to the repo's GitHub Actions release workflow.
 
+    Supports both standard Sigstore bundles (--new-bundle-format) and legacy Cosign bundles.
     Uses `sigstore` (sigstore-python) when installed, falling back to `cosign verify-blob` CLI.
     Fails closed if the bundle is invalid, untrusted, or neither verifier is available.
     """
@@ -264,7 +435,7 @@ def verify_sigstore_bundle(
         else f"^https://github\\.com/{re.escape(clean_repo)}/{re.escape(RELEASE_WORKFLOW_PATH)}@refs/tags/v[0-9A-Za-z._-]+$"
     )
 
-    # 1. Preferred: sigstore-python library
+    # 1. Preferred: sigstore-python library (works on sigstore 3.x and 4.x)
     try:
         from sigstore.models import Bundle  # type: ignore[import-not-found]
         from sigstore.verify import Verifier  # type: ignore[import-not-found]
@@ -272,11 +443,14 @@ def verify_sigstore_bundle(
 
         if not expected_identity:
             raise ValueError("Release tag is required for exact Sigstore identity verification")
-        bundle = Bundle.from_json(bundle_json)
+        artifact_bytes = path.read_bytes()
+        raw_bundle = bundle_json
+        if "mediaType" not in parsed_bundle and "rekorBundle" in parsed_bundle:
+            raw_bundle = _convert_legacy_cosign_bundle(parsed_bundle, artifact_bytes)
+        bundle = Bundle.from_json(raw_bundle)
         verifier = Verifier.production()
         pol = Identity(identity=expected_identity, issuer=GITHUB_OIDC_ISSUER)
-        with path.open("rb") as fh:
-            verifier.verify_artifact(input_=fh, bundle=bundle, policy=pol)
+        verifier.verify_artifact(input_=artifact_bytes, bundle=bundle, policy=pol)
         return {
             "verified": True,
             "backend": "sigstore-python",

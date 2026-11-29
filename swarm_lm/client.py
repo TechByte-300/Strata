@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import math
 import random
 import secrets
 import time
@@ -25,8 +27,17 @@ from swarm_lm.protocol import (
     ChainResponse,
     ForwardResponse,
     HopInfo,
+    LinearForwardRequest,
+    LinearForwardResponse,
     OnionForwardRequest,
+    SegmentPlan,
     SpotCheckReport,
+)
+from swarm_lm.secret_sharing import (
+    choose_random_share_count,
+    reconstruct_shares,
+    select_random_peers,
+    split_secret_shares,
 )
 from swarm_lm.tracker import _spot_sign_payload
 
@@ -187,6 +198,400 @@ class SwarmClient:
             except Exception:
                 pass
 
+    @staticmethod
+    def _rms_norm(x: torch.Tensor, weight: torch.Tensor | None, eps: float) -> torch.Tensor:
+        xf = x.float()
+        var = xf.pow(2).mean(dim=-1, keepdim=True)
+        normed = xf * torch.rsqrt(var + eps)
+        if weight is not None:
+            normed = normed * weight.to(device=xf.device, dtype=torch.float32)
+        return normed
+
+    @staticmethod
+    def _apply_rope(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        start_pos: int,
+        rope_theta: float = 10000.0,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply standard NeoX-style Rotary Position Embeddings locally on the client."""
+        seq_len = q.size(2)
+        head_dim = q.size(3)
+        half = head_dim // 2
+        inv_freq = 1.0 / (rope_theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32, device=q.device) / head_dim))
+        positions = torch.arange(start_pos, start_pos + seq_len, dtype=torch.float32, device=q.device)
+        freqs = torch.outer(positions, inv_freq)
+        emb = torch.cat([freqs, freqs], dim=-1)
+        cos = emb.cos().unsqueeze(0).unsqueeze(0)
+        sin = emb.sin().unsqueeze(0).unsqueeze(0)
+
+        def _rot(t: torch.Tensor) -> torch.Tensor:
+            t1 = t[..., :half]
+            t2 = t[..., half:]
+            return torch.cat([-t2, t1], dim=-1)
+
+        return (q * cos + _rot(q) * sin), (k * cos + _rot(k) * sin)
+
+    async def _fetch_layer_meta(self, hop: HopInfo, meta_cache: dict[str, Any]) -> dict[str, Any]:
+        key = f"{hop.layer_start}:{hop.layer_end}"
+        if key in meta_cache:
+            return meta_cache[key]
+        client = self._get_client()
+        resp = await client.get(
+            f"{hop.url.rstrip('/')}/layer_meta",
+            headers=self._headers(),
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        meta = resp.json()
+        meta_cache[key] = meta
+        return meta
+
+    async def _forward_linear_single(
+        self,
+        hop: HopInfo,
+        layer_idx: int,
+        proj: str,
+        share: torch.Tensor,
+        include_bias: bool,
+    ) -> torch.Tensor:
+        envelope, return_keys = wrap_onion_with_keys([(hop.url, hop.public_key_b64)])
+        b64, shape, dtype = serialize_tensor(share, dtype="float32")
+        enc_tensor = encrypt_tensor_for_hop(hop.public_key_b64, b64, shape, dtype)
+        payload = LinearForwardRequest(
+            layer_idx=layer_idx,
+            proj=proj,
+            include_bias=include_bias,
+            onion_envelope=envelope,
+            encrypted_tensor=enc_tensor,
+            tensor_dtype="float32",
+        )
+        client = self._get_client()
+        resp = await client.post(
+            f"{hop.url.rstrip('/')}/forward_linear",
+            json=payload.model_dump(),
+            headers=self._headers(),
+        )
+        resp.raise_for_status()
+        fw = LinearForwardResponse.model_validate(resp.json())
+        out_b64, out_shape, out_dtype = peel_return_onion(return_keys, fw.encrypted_tensor)
+        return deserialize_tensor(out_b64, out_shape, out_dtype, device="cpu", target_dtype=torch.float32)
+
+    async def _forward_linear_secret_shared(
+        self,
+        peers: list[HopInfo],
+        layer_idx: int,
+        proj: str,
+        hidden: torch.Tensor,
+        *,
+        min_shares: int,
+        max_shares: int | None,
+        spot_check_rate: float,
+        seg_layer_start: int,
+        seg_layer_end: int,
+        excluded_nodes: list[str],
+    ) -> tuple[torch.Tensor, int, list[dict[str, Any]]]:
+        """Split `hidden` into k random additive shares (k in [min_shares, max_shares]),
+        run them in parallel on k distinct peers, and optionally Spot-Check a random share."""
+        live_peers = [p for p in peers if p.node_id not in excluded_nodes]
+        k = choose_random_share_count(len(live_peers), min_shares=min_shares, max_shares=max_shares)
+        if k < 2:
+            if not live_peers:
+                raise RuntimeError(f"No live peers available for layer {layer_idx}")
+            out = await self._forward_linear_single(live_peers[0], layer_idx, proj, hidden, include_bias=True)
+            return out, 1, []
+
+        selected = select_random_peers(live_peers, k)
+        shares = split_secret_shares(hidden, k)
+        results = list(
+            await asyncio.gather(
+                *[
+                    self._forward_linear_single(
+                        hop,
+                        layer_idx,
+                        proj,
+                        shares[i],
+                        include_bias=(i == 0),
+                    )
+                    for i, hop in enumerate(selected)
+                ]
+            )
+        )
+
+        spot_events: list[dict[str, Any]] = []
+        if spot_check_rate > 0.0 and len(selected) >= 2 and random.random() < spot_check_rate:
+            check_idx = secrets.randbelow(len(selected))
+            target_hop = selected[check_idx]
+            ref_candidates = [p for p in live_peers if p.node_id != target_hop.node_id]
+            if ref_candidates:
+                ref_hop = ref_candidates[secrets.randbelow(len(ref_candidates))]
+                try:
+                    ref_out = await self._forward_linear_single(
+                        ref_hop,
+                        layer_idx,
+                        proj,
+                        shares[check_idx],
+                        include_bias=(check_idx == 0),
+                    )
+                    v1 = results[check_idx].reshape(-1).float()
+                    v2 = ref_out.reshape(-1).float()
+                    cos_sim = float(F.cosine_similarity(v1.unsqueeze(0), v2.unsqueeze(0)).item())
+
+                    now = time.time()
+                    report = SpotCheckReport(
+                        reporter_id=self.client_id,
+                        target_node_id=target_hop.node_id,
+                        reference_node_id=ref_hop.node_id,
+                        layer_start=seg_layer_start,
+                        layer_end=seg_layer_end,
+                        cosine_similarity=cos_sim,
+                        reporter_pub_b64=self.sign_keypair.public_key_b64,
+                        timestamp=now,
+                    )
+                    report.signature_b64 = self.sign_keypair.sign_obj(_spot_sign_payload(report))
+                    client = self._get_client()
+                    resp = await client.post(
+                        f"{self.tracker_url}/spot_check",
+                        json=report.model_dump(),
+                        headers=self._headers(),
+                    )
+                    res_body = resp.json() if resp.status_code == 200 else {"action": "recorded"}
+                    action = res_body.get("action", "recorded")
+                    spot_events.append(
+                        {
+                            "event": "spot_check",
+                            "target": target_hop.node_id,
+                            "reference": ref_hop.node_id,
+                            "cosine_similarity": round(cos_sim, 5),
+                            "action": action,
+                            "secret_share": True,
+                            "shares_used": k,
+                            "layer_idx": layer_idx,
+                            "proj": proj,
+                        }
+                    )
+                    if cos_sim < 0.98:
+                        # Replace corrupted share with honest reference output and exclude cheater
+                        results[check_idx] = ref_out
+                        if target_hop.node_id not in excluded_nodes:
+                            excluded_nodes.append(target_hop.node_id)
+                except Exception:
+                    pass
+
+        return reconstruct_shares(results), k, spot_events
+
+    async def _forward_segment_secret_shared(
+        self,
+        seg: SegmentPlan,
+        hidden: torch.Tensor,
+        *,
+        start_pos: int,
+        is_prefill: bool,
+        local_kv: dict[int, tuple[torch.Tensor, torch.Tensor]],
+        meta_cache: dict[str, Any],
+        min_shares: int,
+        max_shares: int | None,
+        spot_check_rate: float,
+        excluded_nodes: list[str],
+    ) -> tuple[torch.Tensor, list[int], list[dict[str, Any]]]:
+        """Run all layers in `seg` using N-party Secret Sharing on linear projections + local non-linearities & KV-cache."""
+        peers = [p for p in [seg.primary, *seg.backups] if p.node_id not in excluded_nodes]
+        meta = await self._fetch_layer_meta(peers[0], meta_cache)
+        arch_type = meta.get("arch_type", "tiny")
+        x = hidden.detach().to(device="cpu", dtype=torch.float32)
+        shares_used_list: list[int] = []
+        all_spot_events: list[dict[str, Any]] = []
+
+        # Distribute spot_check_rate across layers so we don't spam too many checks per token
+        per_proj_rate = min(1.0, spot_check_rate / max(1, len(meta.get("layers") or []) * 2)) if spot_check_rate < 1.0 else 1.0
+
+        for lmeta in meta.get("layers") or []:
+            gidx = int(lmeta["global_idx"])
+            bsz, seq_len, dim = x.shape
+
+            if arch_type == "tiny":
+                w1 = torch.tensor(lmeta["ln1_weight"], dtype=torch.float32)
+                b1 = torch.tensor(lmeta["ln1_bias"], dtype=torch.float32)
+                h = F.layer_norm(x, (dim,), weight=w1, bias=b1, eps=float(lmeta.get("ln1_eps", 1e-5)))
+
+                qkv, k1, ev1 = await self._forward_linear_secret_shared(
+                    peers, gidx, "qkv", h,
+                    min_shares=min_shares, max_shares=max_shares,
+                    spot_check_rate=per_proj_rate,
+                    seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                    excluded_nodes=excluded_nodes,
+                )
+                shares_used_list.append(k1)
+                all_spot_events.extend(ev1)
+
+                num_heads = int(lmeta["num_heads"])
+                head_dim = int(lmeta["head_dim"])
+                q, k_t, v = qkv.chunk(3, dim=-1)
+                q = q.view(bsz, seq_len, num_heads, head_dim).transpose(1, 2)
+                k_t = k_t.view(bsz, seq_len, num_heads, head_dim).transpose(1, 2)
+                v = v.view(bsz, seq_len, num_heads, head_dim).transpose(1, 2)
+
+                if not is_prefill and gidx in local_kv:
+                    pk, pv = local_kv[gidx]
+                    k_t = torch.cat([pk, k_t], dim=2)
+                    v = torch.cat([pv, v], dim=2)
+                local_kv[gidx] = (k_t, v)
+
+                total_len = k_t.size(2)
+                scores = torch.matmul(q, k_t.transpose(-2, -1)) / math.sqrt(head_dim)
+                if seq_len > 1:
+                    past_len = total_len - seq_len
+                    mask = torch.triu(torch.ones(seq_len, total_len, dtype=torch.bool), diagonal=past_len + 1)
+                    scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
+                attn = F.softmax(scores, dim=-1)
+                out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(bsz, seq_len, dim)
+
+                o_out, k2, ev2 = await self._forward_linear_secret_shared(
+                    peers, gidx, "o_proj", out,
+                    min_shares=min_shares, max_shares=max_shares,
+                    spot_check_rate=0.0,
+                    seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                    excluded_nodes=excluded_nodes,
+                )
+                shares_used_list.append(k2)
+                all_spot_events.extend(ev2)
+                x = x + o_out
+
+                w2 = torch.tensor(lmeta["ln2_weight"], dtype=torch.float32)
+                b2 = torch.tensor(lmeta["ln2_bias"], dtype=torch.float32)
+                h2 = F.layer_norm(x, (dim,), weight=w2, bias=b2, eps=float(lmeta.get("ln2_eps", 1e-5)))
+
+                up, k3, ev3 = await self._forward_linear_secret_shared(
+                    peers, gidx, "ff_up", h2,
+                    min_shares=min_shares, max_shares=max_shares,
+                    spot_check_rate=0.0,
+                    seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                    excluded_nodes=excluded_nodes,
+                )
+                shares_used_list.append(k3)
+                all_spot_events.extend(ev3)
+
+                act = F.gelu(up)
+                down, k4, ev4 = await self._forward_linear_secret_shared(
+                    peers, gidx, "ff_down", act,
+                    min_shares=min_shares, max_shares=max_shares,
+                    spot_check_rate=per_proj_rate,
+                    seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                    excluded_nodes=excluded_nodes,
+                )
+                shares_used_list.append(k4)
+                all_spot_events.extend(ev4)
+                x = x + down
+            else:
+                # HuggingFace CausalLM (Qwen2 / Llama / Mistral / DeepSeek)
+                w1 = torch.tensor(lmeta["in_norm_weight"], dtype=torch.float32) if lmeta.get("in_norm_weight") is not None else None
+                h = self._rms_norm(x, w1, float(lmeta.get("in_norm_eps", 1e-6)))
+
+                (q, kq, evq), (k_t, kk, evk), (v, kv, evv) = await asyncio.gather(
+                    self._forward_linear_secret_shared(
+                        peers, gidx, "q_proj", h,
+                        min_shares=min_shares, max_shares=max_shares,
+                        spot_check_rate=per_proj_rate,
+                        seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                        excluded_nodes=excluded_nodes,
+                    ),
+                    self._forward_linear_secret_shared(
+                        peers, gidx, "k_proj", h,
+                        min_shares=min_shares, max_shares=max_shares,
+                        spot_check_rate=0.0,
+                        seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                        excluded_nodes=excluded_nodes,
+                    ),
+                    self._forward_linear_secret_shared(
+                        peers, gidx, "v_proj", h,
+                        min_shares=min_shares, max_shares=max_shares,
+                        spot_check_rate=0.0,
+                        seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                        excluded_nodes=excluded_nodes,
+                    ),
+                )
+                shares_used_list.extend([kq, kk, kv])
+                all_spot_events.extend(evq + evk + evv)
+
+                num_heads = int(lmeta["num_heads"])
+                num_kv_heads = int(lmeta["num_kv_heads"])
+                head_dim = int(lmeta["head_dim"])
+                rope_theta = float(meta.get("rope_theta", 10000.0))
+
+                q = q.view(bsz, seq_len, num_heads, head_dim).transpose(1, 2)
+                k_t = k_t.view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
+                v = v.view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
+                q, k_t = self._apply_rope(q, k_t, start_pos=start_pos, rope_theta=rope_theta)
+
+                if not is_prefill and gidx in local_kv:
+                    pk, pv = local_kv[gidx]
+                    k_t = torch.cat([pk, k_t], dim=2)
+                    v = torch.cat([pv, v], dim=2)
+                local_kv[gidx] = (k_t, v)
+
+                if num_kv_heads != num_heads:
+                    rep = num_heads // num_kv_heads
+                    k_exp = k_t.repeat_interleave(rep, dim=1)
+                    v_exp = v.repeat_interleave(rep, dim=1)
+                else:
+                    k_exp, v_exp = k_t, v
+
+                total_len = k_exp.size(2)
+                scores = torch.matmul(q, k_exp.transpose(-2, -1)) / math.sqrt(head_dim)
+                if seq_len > 1:
+                    past_len = total_len - seq_len
+                    mask = torch.triu(torch.ones(seq_len, total_len, dtype=torch.bool), diagonal=past_len + 1)
+                    scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
+                attn = F.softmax(scores, dim=-1)
+                out = torch.matmul(attn, v_exp).transpose(1, 2).contiguous().view(bsz, seq_len, num_heads * head_dim)
+
+                o_out, ko, evo = await self._forward_linear_secret_shared(
+                    peers, gidx, "o_proj", out,
+                    min_shares=min_shares, max_shares=max_shares,
+                    spot_check_rate=0.0,
+                    seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                    excluded_nodes=excluded_nodes,
+                )
+                shares_used_list.append(ko)
+                all_spot_events.extend(evo)
+                x = x + o_out
+
+                w2 = torch.tensor(lmeta["post_norm_weight"], dtype=torch.float32) if lmeta.get("post_norm_weight") is not None else None
+                h2 = self._rms_norm(x, w2, float(lmeta.get("post_norm_eps", 1e-6)))
+
+                (gate, kg, evg), (up, ku, evu) = await asyncio.gather(
+                    self._forward_linear_secret_shared(
+                        peers, gidx, "gate_proj", h2,
+                        min_shares=min_shares, max_shares=max_shares,
+                        spot_check_rate=0.0,
+                        seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                        excluded_nodes=excluded_nodes,
+                    ),
+                    self._forward_linear_secret_shared(
+                        peers, gidx, "up_proj", h2,
+                        min_shares=min_shares, max_shares=max_shares,
+                        spot_check_rate=0.0,
+                        seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                        excluded_nodes=excluded_nodes,
+                    ),
+                )
+                shares_used_list.extend([kg, ku])
+                all_spot_events.extend(evg + evu)
+
+                act = F.silu(gate) * up
+                down, kd, evd = await self._forward_linear_secret_shared(
+                    peers, gidx, "down_proj", act,
+                    min_shares=min_shares, max_shares=max_shares,
+                    spot_check_rate=per_proj_rate,
+                    seg_layer_start=seg.layer_start, seg_layer_end=seg.layer_end,
+                    excluded_nodes=excluded_nodes,
+                )
+                shares_used_list.append(kd)
+                all_spot_events.extend(evd)
+                x = x + down
+
+        return x, shares_used_list, all_spot_events
+
     async def _run_spot_check(
         self,
         chain: ChainResponse,
@@ -280,14 +685,20 @@ class SwarmClient:
         top_p: float = 0.9,
         repetition_penalty: float = 1.0,
         tensor_dtype: str | None = None,
+        secret_sharing: bool = False,
+        min_shares: int = 2,
+        max_shares: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Stream generated tokens with onion-encrypted activations, isolated hop sessions, hot-swap recovery, and Spot-Check."""
+        """Stream generated tokens with onion-encrypted activations, optional N-party Secret Sharing (random k in [min_shares, max_shares]), isolated hop sessions, hot-swap recovery, and Spot-Check."""
         dtype_to_use = tensor_dtype or self.edge_model.tensor_dtype
         excluded: list[str] = []
         chain = await self.request_chain(require_tee=require_tee, exclude_nodes=excluded)
         active_hops = [seg.primary for seg in chain.segments]
         active_hop_sids = self._new_hop_sids(len(active_hops))
         client_session_id = f"sess-{secrets.token_hex(8)}"
+        ss_local_kv: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+        ss_meta_cache: dict[str, Any] = {}
+        ss_active_segments = sum(1 for seg in chain.segments if (1 + len(seg.backups)) >= max(2, int(min_shares)))
 
         yield {
             "event": "chain_ready",
@@ -297,6 +708,13 @@ class SwarmClient:
             "priority_tier": chain.priority_tier,
             "client_credits": chain.client_credits,
             "tensor_dtype": dtype_to_use,
+            "secret_sharing": {
+                "enabled": bool(secret_sharing),
+                "active_segments": ss_active_segments if secret_sharing else 0,
+                "total_segments": len(chain.segments),
+                "min_shares": max(2, int(min_shares)),
+                "max_shares": max_shares,
+            },
         }
 
         if messages:
@@ -317,6 +735,50 @@ class SwarmClient:
             for _attempt in range(3):
                 emb = self.edge_model.embed(tokens_to_send, start_pos=start_pos)
                 try:
+                    if secret_sharing:
+                        t_step = time.perf_counter()
+                        cur = emb
+                        if is_prefill:
+                            ss_local_kv.clear()
+                        all_ks: list[int] = []
+                        for seg_idx, seg in enumerate(chain.segments):
+                            seg_peers = [p for p in [seg.primary, *seg.backups] if p.node_id not in excluded]
+                            if len(seg_peers) >= max(2, int(min_shares)):
+                                cur, ks, sc_evs = await self._forward_segment_secret_shared(
+                                    seg,
+                                    cur,
+                                    start_pos=start_pos,
+                                    is_prefill=is_prefill,
+                                    local_kv=ss_local_kv,
+                                    meta_cache=ss_meta_cache,
+                                    min_shares=min_shares,
+                                    max_shares=max_shares,
+                                    spot_check_rate=spot_check_rate,
+                                    excluded_nodes=excluded,
+                                )
+                                all_ks.extend(ks)
+                                events.extend(sc_evs)
+                            else:
+                                cur, _ = await self._forward_chain(
+                                    [seg.primary],
+                                    cur,
+                                    hop_sids=[active_hop_sids[seg_idx]],
+                                    start_pos=start_pos,
+                                    is_prefill=is_prefill,
+                                    tensor_dtype=dtype_to_use,
+                                )
+                        elapsed = round((time.perf_counter() - t_step) * 1000.0, 2)
+                        if all_ks:
+                            events.append(
+                                {
+                                    "event": "secret_shares_step",
+                                    "shares_min": min(all_ks),
+                                    "shares_max": max(all_ks),
+                                    "shares_last": all_ks[-1],
+                                }
+                            )
+                        return cur, elapsed, events
+
                     out, elapsed = await self._forward_chain(
                         active_hops,
                         emb,
@@ -334,6 +796,7 @@ class SwarmClient:
                     chain = await self.request_chain(require_tee=require_tee, exclude_nodes=excluded)
                     active_hops = [seg.primary for seg in chain.segments]
                     active_hop_sids = self._new_hop_sids(len(active_hops))
+                    ss_local_kv.clear()
                     events.append(
                         {
                             "event": "hot_swap",
@@ -355,29 +818,30 @@ class SwarmClient:
             for ev in recovery_events:
                 yield ev
 
-            # Optional Spot-Check on prefill
-            for seg_idx, seg in enumerate(chain.segments):
-                if seg.backups and random.random() < spot_check_rate:
-                    sc = await self._run_spot_check(
-                        chain, active_hops, all_tokens, seg_idx, hidden, dtype_to_use
-                    )
-                    if sc:
-                        yield {k: v for k, v in sc.items() if k not in ("backup_hop", "seg_idx")}
-                        if sc["action"] in ("banned", "strike_warning"):
-                            excluded.append(sc["target"])
-                            chain = await self.request_chain(require_tee=require_tee, exclude_nodes=excluded)
-                            active_hops = [s.primary for s in chain.segments]
-                            active_hop_sids = self._new_hop_sids(len(active_hops))
-                            hidden, elapsed_ms, _ = await _execute_with_recovery(
-                                all_tokens, start_pos=0, is_prefill=True
-                            )
-                            yield {
-                                "event": "hot_swap",
-                                "failed_node": sc["target"],
-                                "reason": "spot_check_failed",
-                                "new_hops": [h.model_dump() for h in active_hops],
-                            }
-                            break
+            # Optional Spot-Check on prefill (for non-secret-sharing path; secret sharing checks individual shares inline)
+            if not secret_sharing:
+                for seg_idx, seg in enumerate(chain.segments):
+                    if seg.backups and random.random() < spot_check_rate:
+                        sc = await self._run_spot_check(
+                            chain, active_hops, all_tokens, seg_idx, hidden, dtype_to_use
+                        )
+                        if sc:
+                            yield {k: v for k, v in sc.items() if k not in ("backup_hop", "seg_idx")}
+                            if sc["action"] in ("banned", "strike_warning"):
+                                excluded.append(sc["target"])
+                                chain = await self.request_chain(require_tee=require_tee, exclude_nodes=excluded)
+                                active_hops = [s.primary for s in chain.segments]
+                                active_hop_sids = self._new_hop_sids(len(active_hops))
+                                hidden, elapsed_ms, _ = await _execute_with_recovery(
+                                    all_tokens, start_pos=0, is_prefill=True
+                                )
+                                yield {
+                                    "event": "hot_swap",
+                                    "failed_node": sc["target"],
+                                    "reason": "spot_check_failed",
+                                    "new_hops": [h.model_dump() for h in active_hops],
+                                }
+                                break
 
             # 2. Autoregressive token loop
             eos_ids: set[int] = set()

@@ -147,6 +147,46 @@ def test_parallel_range_download_reassembles_exact_file(tmp_path: Path):
     assert len(range_calls) == 7  # 100_000 bytes / 16_384 chunk_size -> 7 parallel range chunks
 
 
+def test_parallel_download_uses_x_linked_etag_over_xethub_cdn_etag(tmp_path: Path):
+    """Regression test: HF 302 carries true SHA-256 in x-linked-etag while CDN 200 has XetHub Merkle hash in etag."""
+    import hashlib
+
+    payload = b"REAL_SAFETENSORS_BYTES_" * 2048
+    true_sha = hashlib.sha256(payload).hexdigest()
+    xet_merkle_hash = "b" * 64  # Different 64-hex hash returned by XetHub CDN in ETag
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "huggingface.co":
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "https://us.aws.cdn.hf.co/xet-bridge-us/abc/def",
+                    "X-Linked-Etag": f'"{true_sha}"',
+                },
+            )
+        if request.method == "HEAD":
+            return httpx.Response(
+                200,
+                headers={
+                    "Content-Length": str(len(payload)),
+                    "Accept-Ranges": "bytes",
+                    "ETag": f'"{xet_merkle_hash}"',
+                },
+            )
+        return httpx.Response(200, content=payload)
+
+    dest = tmp_path / "model.safetensors"
+    out = _download_file_parallel(
+        url="https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct/resolve/main/model.safetensors",
+        dest=dest,
+        workers=2,
+        chunk_size=1024 * 1024,
+        transport=httpx.MockTransport(handler),
+    )
+    assert out == dest
+    assert dest.read_bytes() == payload
+
+
 @pytest.mark.asyncio
 async def test_ui_cache_and_node_stop_endpoints(tmp_path: Path):
     _tracker, runtimes, _swarm_client, http_client = await build_test_swarm()

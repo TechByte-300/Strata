@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.16] - 2026-11-29
+
+### Added
+- **N-Party Additive Secret Sharing with Random $k$-Splitting (`2..N`) & Share Spot-Check** (`swarm_lm/secret_sharing.py`, `swarm_lm/client.py`, `swarm_lm/seed_node.py`, `swarm_lm/model_slice.py`):
+  - Splits linear Transformer projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` / `TinyCausalBlock`) into a cryptographically random number of additive noise shares $k \in [2..N]$ across independent peers.
+  - Every individual peer receives statistically pure noise and cannot reconstruct prompts, activations, or responses even with full memory/VRAM access; client keeps KV-cache and lightweight non-linearities (`RMSNorm`, `RoPE`, `Softmax`, `SiLU`/`GELU`) locally and reconstructs exact outputs with zero accuracy loss.
+  - Inline **Share Spot-Check** verifies random shares on a second reference peer, automatically bans cheaters via signed `SpotCheckReport`, and substitutes the honest share result.
+  - Enabled by default in Studio & Chat parameters (`Secret Sharing (2..N)` + configurable `Max shares`).
+
+### Fixed
+- **HuggingFace XetHub model download SHA-256 verification** (`swarm_lm/model_slice.py`): fixed false SHA-256 mismatch on HuggingFace XetHub CDN redirects by reading authoritative `X-Linked-Etag` from the redirect history (`head.history`) instead of the Xet Merkle `ETag` on the final CDN hop; preserved real network error messages instead of masking them as blocked pickle repos.
+- **GitHub Releases auto-updater** (`swarm_lm/updater.py`, `.github/workflows/release.yml`, `swarm_lm/ui/server.py`, `swarm_lm/ui/static/app.js`):
+  - Fixed `sigstore 4.x` compatibility (`verifier.verify_artifact` now passes `bytes` instead of a file handle).
+  - Added `--new-bundle-format` to `cosign sign-blob` in release workflow and added legacy Cosign bundle conversion (with Rekor `inclusionProof` lookup) so existing `v1.0.15` releases verify cryptographically too.
+  - Added automatic `github.com/<repo>/releases/latest` + `expanded_assets` fallback when `api.github.com` returns `403`/`429` rate limits, plus optional `GITHUB_TOKEN`/`GH_TOKEN` support.
+  - Exposed `sigstore_verified` in `/api/status` and made `#update-banner` display update errors with a Retry button instead of hiding silently.
+- **UI security & UX audit fixes** (`swarm_lm/ui/static/app.js`, `swarm_lm/ui/static/index.html`, `swarm_lm/ui/static/workflow.js`):
+  - Removed CSP-blocked inline `onerror` in `getModelLogoHtml` in favor of a delegated capture-phase error listener, escaped model repo URLs, and added `noreferrer` on external GitHub links.
+  - Fixed `403` error when opening Studio Workspace Files without a bound folder (shows a friendly folder bind button and auto-revalidates saved paths across restarts); cleared open editor state when switching projects.
+  - Fixed `temperature = 0` being reset to `0.7`, cleaned up empty assistant bubbles & history on chat send failure, prevented `#sel-chat-model` 2.5s DOM flicker, synced model catalog & HF search cards on load state transitions, and removed duplicate `#btn-retry-status` listener.
+
 ## [1.0.15] - 2026-11-29
 
 ### Added

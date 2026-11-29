@@ -271,6 +271,60 @@ class TinyLayerSlice:
     def clear_session(self, session_id: str) -> None:
         self._kv_cache.pop(session_id)
 
+    def get_layer_meta(self) -> dict[str, Any]:
+        """Return lightweight public layer metadata (norm weights & attention head dims) for client-side Secret Sharing."""
+        layers_meta: list[dict[str, Any]] = []
+        for idx, blk in enumerate(self.layers):
+            layers_meta.append(
+                {
+                    "global_idx": self.layer_start + idx,
+                    "num_heads": int(blk.num_heads),
+                    "head_dim": int(blk.head_dim),
+                    "ln1_weight": blk.ln1.weight.detach().cpu().float().tolist(),
+                    "ln1_bias": blk.ln1.bias.detach().cpu().float().tolist(),
+                    "ln1_eps": float(blk.ln1.eps),
+                    "ln2_weight": blk.ln2.weight.detach().cpu().float().tolist(),
+                    "ln2_bias": blk.ln2.bias.detach().cpu().float().tolist(),
+                    "ln2_eps": float(blk.ln2.eps),
+                }
+            )
+        return {
+            "arch_type": "tiny",
+            "layer_start": self.layer_start,
+            "layer_end": self.layer_end,
+            "hidden_size": int(self.manifest.hidden_size),
+            "layers": layers_meta,
+        }
+
+    @torch.no_grad()
+    def forward_linear(
+        self,
+        layer_idx: int,
+        proj: str,
+        hidden: torch.Tensor,
+        *,
+        include_bias: bool = True,
+    ) -> torch.Tensor:
+        """Execute a single linear projection on a secret share (bias applied only when include_bias=True)."""
+        local_idx = layer_idx - self.layer_start
+        if local_idx < 0 or local_idx >= len(self.layers):
+            raise ValueError(f"layer_idx {layer_idx} out of range [{self.layer_start}, {self.layer_end})")
+        if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192:
+            raise ValueError("Activation tensor dimensions exceed allowed bounds")
+        blk = self.layers[local_idx]
+        x = hidden.to(device=self.device, dtype=self.param_dtype)
+        mod_map = {
+            "qkv": blk.qkv,
+            "o_proj": blk.o_proj,
+            "ff_up": blk.ff[0],
+            "ff_down": blk.ff[2],
+        }
+        mod = mod_map.get(proj)
+        if mod is None:
+            raise ValueError(f"Unknown TinyCausalBlock projection: {proj!r}")
+        bias = mod.bias if include_bias else None
+        return F.linear(x, mod.weight, bias)
+
     @torch.no_grad()
     def forward(
         self,
@@ -357,6 +411,29 @@ def _extract_expected_sha256_from_headers(headers: Any) -> str | None:
         val = str(headers.get(hname) or "").strip().strip('"').strip("'").removeprefix("W/").strip('"')
         if re.fullmatch(r"[0-9a-fA-F]{64}", val):
             return val.lower()
+    return None
+
+
+def _extract_expected_sha256_from_response(resp: Any) -> str | None:
+    """Extract authoritative 64-hex SHA-256 from an httpx Response (including redirect history).
+
+    HuggingFace Hub redirects LFS/XetHub downloads (302 -> us.aws.cdn.hf.co / cas-bridge.xethub.hf.co).
+    The initial 302 from huggingface.co carries `x-linked-etag` with the true file SHA-256, whereas
+    the final XetHub CDN 200 response carries a 64-hex Xet Merkle hash in `etag` (NOT SHA-256).
+    Therefore:
+      1. Always prefer `x-linked-etag` across the redirect chain and final response.
+      2. Only fall back to `etag` when there was NO redirect (direct origin/mock response).
+    """
+    history = list(getattr(resp, "history", None) or [])
+    for hop in (*history, resp):
+        hdrs = getattr(hop, "headers", None)
+        if not hdrs:
+            continue
+        val = str(hdrs.get("x-linked-etag") or "").strip().strip('"').strip("'").removeprefix("W/").strip('"')
+        if re.fullmatch(r"[0-9a-fA-F]{64}", val):
+            return val.lower()
+    if not history:
+        return _extract_expected_sha256_from_headers(getattr(resp, "headers", {}))
     return None
 
 
@@ -507,7 +584,7 @@ def _download_file_parallel(
         head.raise_for_status()
         total_size = int(head.headers.get("content-length") or 0)
         accepts_ranges = "bytes" in (head.headers.get("accept-ranges") or "").lower()
-        expected_sha = _extract_expected_sha256_from_headers(head.headers)
+        expected_sha = _extract_expected_sha256_from_response(head)
 
         if dest.exists() and total_size > 0 and dest.stat().st_size == total_size:
             if expected_sha:
@@ -740,10 +817,13 @@ def download_hf_shards(
     except ValueError:
         raise
     except Exception as exc:
-        raise ValueError(
-            f"Repository '{model_name}' does not provide safetensors weights. "
-            "Executable pickle checkpoints (.bin/.pt) are strictly blocked by Strata security policy."
-        ) from exc
+        msg = str(exc)
+        if isinstance(exc, FileNotFoundError) or "404" in msg or "Entry Not Found" in msg or "404 Client Error" in msg:
+            raise ValueError(
+                f"Repository '{model_name}' does not provide safetensors weights. "
+                "Executable pickle checkpoints (.bin/.pt) are strictly blocked by Strata security policy."
+            ) from exc
+        raise RuntimeError(f"Failed to download model.safetensors for '{model_name}': {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -1052,6 +1132,86 @@ class HFLayerSlice:
 
     def clear_session(self, session_id: str) -> None:
         self._caches.pop(session_id)
+
+    def get_layer_meta(self) -> dict[str, Any]:
+        """Return lightweight public RMSNorm weights & attention config for client-side Secret Sharing."""
+        layers_meta: list[dict[str, Any]] = []
+        for idx, layer in enumerate(self.layers):
+            in_norm = getattr(layer, "input_layernorm", None)
+            post_norm = getattr(layer, "post_attention_layernorm", None)
+            attn = getattr(layer, "self_attn", None)
+            num_heads = int(getattr(attn, "num_heads", 0) or getattr(getattr(attn, "config", None), "num_attention_heads", 0) or 1)
+            num_kv_heads = int(
+                getattr(attn, "num_key_value_heads", 0)
+                or getattr(getattr(attn, "config", None), "num_key_value_heads", 0)
+                or num_heads
+            )
+            head_dim = int(getattr(attn, "head_dim", 0) or (self.manifest.hidden_size // max(1, num_heads)))
+            layers_meta.append(
+                {
+                    "global_idx": self.layer_start + idx,
+                    "num_heads": num_heads,
+                    "num_kv_heads": num_kv_heads,
+                    "head_dim": head_dim,
+                    "in_norm_weight": in_norm.weight.detach().cpu().float().tolist() if in_norm is not None else None,
+                    "in_norm_eps": float(getattr(in_norm, "variance_epsilon", getattr(in_norm, "eps", 1e-6))) if in_norm is not None else 1e-6,
+                    "post_norm_weight": post_norm.weight.detach().cpu().float().tolist() if post_norm is not None else None,
+                    "post_norm_eps": float(getattr(post_norm, "variance_epsilon", getattr(post_norm, "eps", 1e-6))) if post_norm is not None else 1e-6,
+                }
+            )
+        rope_theta = 10000.0
+        if self.layers:
+            cfg = getattr(getattr(self.layers[0], "self_attn", None), "config", None)
+            if cfg is not None:
+                rope_theta = float(getattr(cfg, "rope_theta", 10000.0) or 10000.0)
+        return {
+            "arch_type": "hf",
+            "layer_start": self.layer_start,
+            "layer_end": self.layer_end,
+            "hidden_size": int(self.manifest.hidden_size),
+            "rope_theta": rope_theta,
+            "layers": layers_meta,
+        }
+
+    @torch.no_grad()
+    def forward_linear(
+        self,
+        layer_idx: int,
+        proj: str,
+        hidden: torch.Tensor,
+        *,
+        include_bias: bool = True,
+    ) -> torch.Tensor:
+        """Execute a single linear projection on a secret share (compatible with FP16/FP32 and QuantizedLinear)."""
+        local_idx = layer_idx - self.layer_start
+        if local_idx < 0 or local_idx >= len(self.layers):
+            raise ValueError(f"layer_idx {layer_idx} out of range [{self.layer_start}, {self.layer_end})")
+        if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192:
+            raise ValueError("Activation tensor dimensions exceed allowed bounds")
+        layer = self.layers[local_idx]
+        x = hidden.to(device=self.device, dtype=self.param_dtype)
+        attn = getattr(layer, "self_attn", None)
+        mlp = getattr(layer, "mlp", None)
+        mod_map: dict[str, Any] = {}
+        if attn is not None:
+            for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+                if hasattr(attn, name):
+                    mod_map[name] = getattr(attn, name)
+        if mlp is not None:
+            for name in ("gate_proj", "up_proj", "down_proj"):
+                if hasattr(mlp, name):
+                    mod_map[name] = getattr(mlp, name)
+        mod = mod_map.get(proj)
+        if mod is None:
+            raise ValueError(f"Unknown HFLayerSlice projection: {proj!r}")
+        if isinstance(mod, nn.Linear):
+            bias = mod.bias if include_bias else None
+            return F.linear(x, mod.weight, bias)
+        # QuantizedLinear or custom linear module
+        out = mod(x)
+        if not include_bias and getattr(mod, "bias", None) is not None:
+            out = out - mod.bias
+        return out
 
     @torch.no_grad()
     def forward(

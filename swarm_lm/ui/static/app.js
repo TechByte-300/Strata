@@ -33,7 +33,7 @@
       return origFetch(input, init);
     };
     // Bind HttpOnly cookie for same-origin <img> / <iframe> subresources (e.g. /api/workspace/raw)
-    window.fetch("/api/auth/session", { method: "POST" }).catch(() => {});
+    window.fetch("/api/auth/session", { method: "POST", credentials: "same-origin" }).catch(() => {});
   }
 })();
 
@@ -68,6 +68,8 @@ const DEFAULT_SETTINGS = {
   autoSlice: true,
   rotateChain: true,
   defaultTee: false,
+  secretSharing: true,
+  maxShares: 0,
   dtype: "float16",
   temp: 0.7,
   rep: 1.15,
@@ -113,6 +115,8 @@ const I18N = {
     route_label: "Route:",
     route_pending: "Will build on first message",
     tee_only: "TEE only",
+    secret_sharing: "Secret Sharing (2..N)",
+    max_shares_label: "Max shares",
     tokens_label: "Tokens",
     chat_empty_title: "Private Distributed Studio",
     chat_empty_sub: "Prompts and code stay on your PC. Swarm peers only process encrypted intermediate layers.",
@@ -311,7 +315,8 @@ const I18N = {
     chat_params: "Параметры",
     route_label: "Маршрут:",
     route_pending: "Построится при первом запросе",
-    tee_only: "Только TEE",
+    tee_only: "Secret Sharing (2..N)",
+    max_shares_label: "Макс. долей",
     tokens_label: "Токены",
     chat_empty_title: "Приватная распределённая студия",
     chat_empty_sub: "Промпты и исходный код остаются на вашем ПК. Пиры сети обрабатывают только зашифрованные промежуточные слои.",
@@ -598,6 +603,7 @@ function applyLanguage() {
   if (lastStatus) {
     renderLobby(lastStatus);
     renderNodeTable(lastStatus);
+    if (lastStatus.update) renderUpdateUI(lastStatus.update);
   }
 }
 
@@ -613,6 +619,10 @@ function applySettingsToUI() {
   if (hostInp) hostInp.value = appSettings.nickname;
   const chkTee = document.getElementById("chk-tee");
   if (chkTee) chkTee.checked = !!appSettings.defaultTee;
+  const chkSS = document.getElementById("chk-secret-sharing");
+  if (chkSS) chkSS.checked = appSettings.secretSharing !== false;
+  const numMaxShares = document.getElementById("num-max-shares");
+  if (numMaxShares) numMaxShares.value = Number(appSettings.maxShares || 0);
   const selDtype = document.getElementById("sel-dtype");
   if (selDtype) selDtype.value = appSettings.dtype || "float16";
   const numTemp = document.getElementById("num-temp");
@@ -1066,9 +1076,17 @@ function getModelLogoSrc(modelName) {
   return "/static/strata-icon.svg";
 }
 
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (img && img.tagName === "IMG" && img.classList.contains("model-logo-img") && !img.dataset.fallbackApplied) {
+    img.dataset.fallbackApplied = "1";
+    img.src = "/static/strata-icon.svg";
+  }
+}, true);
+
 function getModelLogoHtml(modelName, size = 38) {
-  const src = getModelLogoSrc(modelName);
-  return `<span class="model-logo-badge" style="width:${size}px;height:${size}px;" title="${escapeHtml(modelName || "Model")}"><img src="${src}" width="${size}" height="${size}" alt="" class="model-logo-img" loading="lazy" onerror="this.onerror=null;this.src='/static/strata-icon.svg';" /></span>`;
+  const src = escapeHtml(getModelLogoSrc(modelName));
+  return `<span class="model-logo-badge" style="width:${size}px;height:${size}px;" title="${escapeHtml(modelName || "Model")}"><img src="${src}" width="${size}" height="${size}" alt="" class="model-logo-img" loading="lazy" /></span>`;
 }
 
 // ============================================================
@@ -1721,7 +1739,7 @@ function renderModelCardsInto(grid, list) {
                 ${getModelLogoHtml(m.repo, 38)}
                 <div style="min-width:0;flex:1;">
                   <div class="skill-name truncate" title="${escapeHtml(m.title)}">${escapeHtml(m.title)}</div>
-                  <a class="repo-link mono truncate" href="https://huggingface.co/${encodeURI(m.repo)}" target="_blank" rel="noopener noreferrer" title="https://huggingface.co/${escapeHtml(m.repo)}">${escapeHtml(m.repo)} ↗</a>
+                  <a class="repo-link mono truncate" href="https://huggingface.co/${escapeHtml(encodeURI(m.repo))}" target="_blank" rel="noopener noreferrer" title="https://huggingface.co/${escapeHtml(m.repo)}">${escapeHtml(m.repo)} ↗</a>
                 </div>
               </div>
               ${cacheBadge}
@@ -2122,7 +2140,7 @@ document.getElementById("btn-copy-rec").addEventListener("click", async () => {
   showToast(t("copied"));
 });
 
-document.getElementById("btn-retry-status").addEventListener("click", refreshStatus);
+// (#btn-retry-status listener registered below with dismissedOfflineKey reset)
 
 function renderServerTabs(data) {
   const container = document.getElementById("server-tabs");
@@ -2195,17 +2213,25 @@ function renderLobby(data) {
   }
   if (selModel) {
     const readyModels = models.filter((m) => m.status === "ready");
+    let nextHtml = "";
     if (readyModels.length > 0) {
-      selModel.innerHTML = readyModels
+      nextHtml = readyModels
         .map((m) => {
           const sn = m.manifest.name.split("/").pop();
           return `<option value="${escapeHtml(m.manifest.model_id)}">${escapeHtml(sn)}</option>`;
         })
         .join("");
+    } else if (data.active_model?.name) {
+      const sn = data.active_model.name.split("/").pop();
+      nextHtml = `<option value="${escapeHtml(data.active_model.model_id || "active")}">${escapeHtml(sn)}</option>`;
     } else if (data.loading?.status === "loading") {
-      selModel.innerHTML = `<option value="loading">${escapeHtml(t("loading_btn"))}</option>`;
+      nextHtml = `<option value="loading">${escapeHtml(t("loading_btn"))}</option>`;
     } else {
-      selModel.innerHTML = `<option value="none">${escapeHtml(isRu() ? "Модель не выбрана" : "No model loaded")}</option>`;
+      nextHtml = `<option value="none">${escapeHtml(isRu() ? "Модель не выбрана" : "No model loaded")}</option>`;
+    }
+    if (selModel._lastHtml !== nextHtml) {
+      selModel._lastHtml = nextHtml;
+      selModel.innerHTML = nextHtml;
     }
   }
 
@@ -2421,21 +2447,36 @@ document.getElementById("form-project").addEventListener("submit", async (e) => 
 
 async function refreshWorkspaceTree() {
   const proj = getActiveProject();
-  const rootPath = proj.path || serverCwd;
+  const rootPath = proj.path || "";
   const labelEl = document.getElementById("ws-root-label");
   const treeEl = document.getElementById("ws-tree");
   if (!treeEl) return;
 
   if (!rootPath) {
     if (labelEl) labelEl.textContent = isRu() ? "Папка не выбрана" : "No folder bound";
-    treeEl.innerHTML = `<div class="muted" style="padding:12px;font-size:12px;">${isRu() ? "Укажите путь к папке проекта, чтобы просматривать и прикреплять код." : "Set a local folder path for this project to browse, edit, and attach code."}</div>`;
+    treeEl.innerHTML = `<div class="muted" style="padding:12px;font-size:12px;display:flex;flex-direction:column;gap:8px;"><span>${isRu() ? "Укажите путь к папке проекта, чтобы просматривать и прикреплять код." : "Bind a local folder for this project to browse, edit, and attach code."}</span><button type="button" class="btn secondary xs" id="btn-ws-bind-empty" style="align-self:flex-start;">${escapeHtml(t("ws_folder"))}</button></div>`;
+    document.getElementById("btn-ws-bind-empty")?.addEventListener("click", promptBindProjectFolder);
     return;
   }
 
   if (labelEl) labelEl.textContent = rootPath;
   try {
-    const resp = await fetch(`/api/workspace/tree?path=${encodeURIComponent(rootPath)}`);
-    if (!resp.ok) throw new Error(await resp.text());
+    let resp = await fetch(`/api/workspace/tree?path=${encodeURIComponent(rootPath)}`);
+    if (resp.status === 403) {
+      const valResp = await fetch("/api/workspace/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: rootPath }),
+      });
+      if (valResp.ok) {
+        resp = await fetch(`/api/workspace/tree?path=${encodeURIComponent(rootPath)}`);
+      }
+    }
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try { msg = (await resp.json()).detail || msg; } catch (_) {}
+      throw new Error(msg);
+    }
     const data = await resp.json();
     const entries = data.entries || [];
     if (!entries.length) {
@@ -2823,8 +2864,14 @@ function renderProjectsAndThreads() {
       if (e.target.closest("button")) return;
       const p = projects.find((x) => x.id === row.dataset.toggleProj);
       if (p) {
+        const changedProj = activeProjectId !== p.id;
         p.open = p.open === false ? true : false;
         activeProjectId = p.id;
+        if (changedProj) {
+          wsCurrentFileRel = null;
+          wsCurrentFile = null;
+          document.getElementById("ws-editor-wrap")?.classList.add("hidden");
+        }
         saveProjects();
         renderProjectsAndThreads();
         if (wsOpen) refreshWorkspaceTree();
@@ -2836,8 +2883,14 @@ function renderProjectsAndThreads() {
     if (row.tagName === "BUTTON") return;
     row.addEventListener("click", (e) => {
       if (e.target.closest("button")) return;
+      const changedProj = activeProjectId !== row.dataset.projId;
       activeProjectId = row.dataset.projId;
       activeThreadId = row.dataset.threadId;
+      if (changedProj) {
+        wsCurrentFileRel = null;
+        wsCurrentFile = null;
+        document.getElementById("ws-editor-wrap")?.classList.add("hidden");
+      }
       switchTab("chat");
       loadActiveThreadToChat();
       renderProjectsAndThreads();
@@ -3405,10 +3458,16 @@ async function sendPrompt() {
     max_new_tokens: parseInt(document.getElementById("num-tokens").value, 10) || 2048,
     require_tee: document.getElementById("chk-tee").checked,
     spot_check_rate: document.getElementById("chk-spot").checked ? 0.35 : 0.0,
-    temperature: parseFloat(document.getElementById("num-temp").value) || 0.7,
+    temperature: Number.isFinite(parseFloat(document.getElementById("num-temp").value)) ? parseFloat(document.getElementById("num-temp").value) : 0.7,
     top_p: 0.9,
-    repetition_penalty: parseFloat(document.getElementById("num-rep").value) || 1.15,
+    repetition_penalty: Number.isFinite(parseFloat(document.getElementById("num-rep").value)) ? parseFloat(document.getElementById("num-rep").value) : 1.15,
     tensor_dtype: document.getElementById("sel-dtype").value,
+    secret_sharing: !!document.getElementById("chk-secret-sharing")?.checked,
+    min_shares: 2,
+    max_shares: (() => {
+      const v = parseInt(document.getElementById("num-max-shares")?.value || "0", 10);
+      return Number.isFinite(v) && v >= 2 ? v : null;
+    })(),
   };
 
   let finalAssistantText = "";
@@ -3442,8 +3501,10 @@ async function sendPrompt() {
         const ev = JSON.parse(line.slice(6));
         if (ev.event === "chain_ready") {
           renderChain(ev.hops);
+          const ss = ev.secret_sharing;
+          const ssTag = ss?.enabled && ss.active_segments > 0 ? ` · Secret Sharing (${ss.min_shares}..${ss.max_shares || "N"})` : "";
           document.getElementById("chain-metrics").textContent =
-            `${ev.tensor_dtype.toUpperCase()} · ~${ev.estimated_latency_ms} ${t("ms_unit")} · ${ev.priority_tier}`;
+            `${ev.tensor_dtype.toUpperCase()} · ~${ev.estimated_latency_ms} ${t("ms_unit")} · ${ev.priority_tier}${ssTag}`;
         } else if (ev.event === "token") {
           if (typeof ev.full_text === "string") {
             finalAssistantText = ev.full_text;
@@ -3469,9 +3530,10 @@ async function sendPrompt() {
             : `Hot-swap failover: peer ${ev.failed_node} dropped — switched to backup`);
         } else if (ev.event === "spot_check") {
           const ok = ev.cosine_similarity >= 0.98;
+          const shareSuffix = ev.secret_share ? ` [Share 1/${ev.shares_used} · L${ev.layer_idx}.${ev.proj}]` : "";
           appendMsg(
             ok ? "event" : "danger",
-            `Spot-Check (${ev.target} vs ${ev.reference}): cos_sim=${ev.cosine_similarity} → ${ev.action}`
+            `Spot-Check${shareSuffix} (${ev.target} vs ${ev.reference}): cos_sim=${ev.cosine_similarity} → ${ev.action}`
           );
         } else if (ev.event === "error") {
           appendMsg("danger", ev.message);
@@ -3495,8 +3557,17 @@ async function sendPrompt() {
     if (err.name === "AbortError") {
       if (finalAssistantText) {
         chatHistory.push({ role: "assistant", content: finalAssistantText });
+      } else if (assistantWrap) {
+        assistantWrap.remove();
       }
     } else {
+      if (!finalAssistantText) {
+        if (assistantWrap) assistantWrap.remove();
+        if (chatHistory.length > userHistoryIdx && chatHistory[userHistoryIdx]?.role === "user") {
+          chatHistory.splice(userHistoryIdx, 1);
+        }
+        if (input && !input.value && rawPrompt) input.value = rawPrompt;
+      }
       appendMsg("danger", String(err.message || err));
     }
   } finally {
@@ -3771,6 +3842,8 @@ function renderNodeTable(data) {
 
 let dismissedOfflineKey = "";
 let dismissedLoadingErrKey = "";
+let prevLoadingStatus = "";
+let prevActiveModelName = "";
 
 document.getElementById("btn-dismiss-offline")?.addEventListener("click", () => {
   const srv = lastStatus?.active_server;
@@ -3859,8 +3932,10 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.0.14"}`;
+    const appVer = `v${data.version || "1.0.16"}`;
     document.getElementById("mode-badge").textContent = appVer;
+    const brandChip = document.querySelector(".brand-chip");
+    if (brandChip) brandChip.title = `Strata ${appVer}`;
     const updCur = document.getElementById("upd-current-ver");
     if (updCur) updCur.textContent = appVer;
     if (data.update) renderUpdateUI(data.update);
@@ -3887,7 +3962,19 @@ async function refreshStatus() {
 
     renderLobby(data);
     renderNodeTable(data);
-    if (modelCatalogCache.length > 0 && !activeModelSearchQuery) renderModelCatalog();
+    const curLoadSt = data.loading?.status || "idle";
+    const curActName = data.active_model?.name || "";
+    const stateChanged = curLoadSt !== prevLoadingStatus || curActName !== prevActiveModelName;
+    prevLoadingStatus = curLoadSt;
+    prevActiveModelName = curActName;
+    if (stateChanged) {
+      refreshModelCatalog();
+      if (activeModelSearchQuery && modelHfResults.length > 0) {
+        renderModelCardsInto(document.getElementById("model-hf-grid"), modelHfResults);
+      }
+    } else if (modelCatalogCache.length > 0 && !activeModelSearchQuery) {
+      renderModelCatalog();
+    }
   } catch (_) {}
 }
 
@@ -4381,8 +4468,8 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     rotateChain: document.getElementById("set-rotate-chain").checked,
     defaultTee: document.getElementById("set-default-tee").checked,
     dtype: document.getElementById("set-dtype").value,
-    temp: parseFloat(document.getElementById("set-temp").value) || 0.7,
-    rep: parseFloat(document.getElementById("set-rep").value) || 1.15,
+    temp: Number.isFinite(parseFloat(document.getElementById("set-temp").value)) ? parseFloat(document.getElementById("set-temp").value) : 0.7,
+    rep: Number.isFinite(parseFloat(document.getElementById("set-rep").value)) ? parseFloat(document.getElementById("set-rep").value) : 1.15,
     maxTokens: parseInt(document.getElementById("set-max-tokens").value, 10) || 2048,
     dht: document.getElementById("set-dht").checked,
     askDeleteWeights: !!document.getElementById("set-ask-delete-weights")?.checked,
@@ -4505,8 +4592,8 @@ function renderUpdateUI(u) {
   if (btnSettingsCheck) btnSettingsCheck.textContent = isRu() ? "Проверить обновления" : "Check for updates";
 
   const st = u.status || "idle";
-  const latest = u.latest_version || u.current_version || "1.0.10";
-  const cur = u.current_version || "1.0.10";
+  const latest = u.latest_version || u.current_version || "1.0.16";
+  const cur = u.current_version || "1.0.16";
 
   if (statusText) {
     if (st === "checking") {
@@ -4542,7 +4629,8 @@ function renderUpdateUI(u) {
   const shouldShow =
     (u.update_available && dismissedUpdateVersion !== latest) ||
     st === "downloading" ||
-    st === "installing";
+    st === "installing" ||
+    (st === "error" && dismissedUpdateVersion !== `err:${u.error || latest}`);
 
   banner.classList.toggle("hidden", !shouldShow);
   if (!shouldShow) return;
@@ -4552,7 +4640,18 @@ function renderUpdateUI(u) {
     bannerLink.textContent = isRu() ? "Что нового" : "Release notes";
   }
 
-  if (st === "downloading") {
+  if (st === "error") {
+    if (bannerText) {
+      bannerText.textContent = isRu()
+        ? `Ошибка автообновления: ${u.error || "неизвестная ошибка"}`
+        : `Auto-update failed: ${u.error || "unknown error"}`;
+    }
+    if (btnNow) {
+      btnNow.disabled = false;
+      btnNow.textContent = isRu() ? "Повторить" : "Retry";
+    }
+    if (barWrap) barWrap.classList.add("hidden");
+  } else if (st === "downloading") {
     if (bannerText) {
       bannerText.textContent = isRu()
         ? `Скачивание Strata v${latest}... ${u.progress || 0}%`
@@ -4565,10 +4664,11 @@ function renderUpdateUI(u) {
     if (barWrap) barWrap.classList.remove("hidden");
     if (barFill) barFill.style.width = `${Math.max(5, u.progress || 0)}%`;
   } else if (st === "installing") {
+    const verBadges = [u.sha256_verified ? "SHA-256 OK" : "", u.sigstore_verified ? "Sigstore OK" : ""].filter(Boolean).join(" · ");
     if (bannerText) {
       bannerText.textContent = isRu()
-        ? `Запущен установщик Strata v${latest}${u.sha256_verified ? " · SHA-256 OK" : ""}`
-        : `Launching Strata v${latest} installer${u.sha256_verified ? " · SHA-256 OK" : ""}`;
+        ? `Запущен установщик Strata v${latest}${verBadges ? " · " + verBadges : ""}`
+        : `Launching Strata v${latest} installer${verBadges ? " · " + verBadges : ""}`;
     }
     if (btnNow) {
       btnNow.disabled = true;
@@ -4627,7 +4727,8 @@ document.getElementById("btn-update-now")?.addEventListener("click", () => insta
 document.getElementById("btn-install-update-settings")?.addEventListener("click", () => installAvailableUpdate());
 document.getElementById("btn-check-update")?.addEventListener("click", () => checkForUpdates(false));
 document.getElementById("btn-dismiss-update")?.addEventListener("click", () => {
-  dismissedUpdateVersion = lastStatus?.update?.latest_version || "dismissed";
+  const u = lastStatus?.update;
+  dismissedUpdateVersion = u?.status === "error" ? `err:${u.error || u.latest_version || "dismissed"}` : (u?.latest_version || "dismissed");
   document.getElementById("update-banner")?.classList.add("hidden");
 });
 

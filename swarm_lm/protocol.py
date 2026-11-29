@@ -128,6 +128,23 @@ class ForwardResponse(BaseModel):
     elapsed_ms: float
 
 
+class LinearForwardRequest(BaseModel):
+    """Single-hop encrypted linear projection request used for N-party Additive Secret Sharing."""
+
+    layer_idx: int = Field(ge=0, le=512)
+    proj: str = Field(min_length=1, max_length=32)
+    include_bias: bool = True
+    onion_envelope: str
+    encrypted_tensor: str
+    tensor_dtype: str = "float32"
+
+
+class LinearForwardResponse(BaseModel):
+    encrypted_tensor: str
+    tensor_dtype: str = "float32"
+    elapsed_ms: float
+
+
 class ChatMessage(BaseModel):
     role: str
     content: str

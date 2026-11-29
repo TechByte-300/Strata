@@ -317,11 +317,11 @@
       case "llm_sampler":
         return `
           <div class="wf-grid-2">
-            <label class="wf-field"><span>Max tokens</span><input type="number" data-wf-field="max_tokens" value="${Number(d.max_tokens ?? 256) || 256}" min="16" max="2048" /></label>
-            <label class="wf-field"><span>Temp</span><input type="number" step="0.1" data-wf-field="temperature" value="${Number(d.temperature ?? 0.7) || 0}" min="0" max="2" /></label>
+            <label class="wf-field"><span>Max tokens</span><input type="number" data-wf-field="max_tokens" value="${Number.isFinite(Number(d.max_tokens)) ? Number(d.max_tokens) : 256}" min="16" max="8192" /></label>
+            <label class="wf-field"><span>Temp</span><input type="number" step="0.1" data-wf-field="temperature" value="${Number.isFinite(Number(d.temperature)) ? Number(d.temperature) : 0.7}" min="0" max="2" /></label>
           </div>
           <div class="wf-grid-2">
-            <label class="wf-field"><span>Rep.Pen</span><input type="number" step="0.05" data-wf-field="repetition_penalty" value="${Number(d.repetition_penalty ?? 1.15) || 1}" min="1" max="2" /></label>
+            <label class="wf-field"><span>Rep.Pen</span><input type="number" step="0.05" data-wf-field="repetition_penalty" value="${Number.isFinite(Number(d.repetition_penalty)) ? Number(d.repetition_penalty) : 1.15}" min="1" max="2" /></label>
             <label class="wf-field"><span>Dtype</span><select data-wf-field="dtype">
               <option value="float16" ${(d.dtype || "float16") === "float16" ? "selected" : ""}>FP16</option>
               <option value="float32" ${d.dtype === "float32" ? "selected" : ""}>FP32</option>

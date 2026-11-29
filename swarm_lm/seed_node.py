@@ -31,6 +31,8 @@ from swarm_lm.model_slice import HFLayerSlice, TinyLayerSlice
 from swarm_lm.protocol import (
     ForwardResponse,
     HeartbeatRequest,
+    LinearForwardRequest,
+    LinearForwardResponse,
     OnionForwardRequest,
     RecommendSliceRequest,
     RecommendSliceResponse,
@@ -378,6 +380,68 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
     async def clear_session(session_id: str) -> dict[str, str]:
         runtime.layer_slice.clear_session(session_id)
         return {"status": "cleared", "session_id": session_id}
+
+    @app.get("/layer_meta")
+    async def layer_meta() -> dict[str, object]:
+        if runtime.offline:
+            raise HTTPException(status_code=503, detail="Seed offline")
+        return runtime.layer_slice.get_layer_meta()
+
+    @app.post("/forward_linear", response_model=LinearForwardResponse)
+    async def forward_linear(req: LinearForwardRequest) -> LinearForwardResponse:
+        if runtime.offline:
+            raise HTTPException(status_code=503, detail="Seed offline")
+
+        t0 = time.perf_counter()
+        try:
+            hop_layer = peel_onion(runtime.keypair.private_key, req.onion_envelope)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid onion envelope") from exc
+
+        runtime.check_and_record_replay(hop_layer.get("jti"), hop_layer.get("ts"))
+
+        try:
+            t_b64, t_shape, t_dtype = decrypt_tensor_for_hop(runtime.keypair.private_key, req.encrypted_tensor)
+            if len(t_shape) != 3 or t_shape[0] != 1 or not (1 <= t_shape[1] <= MAX_SEQ_LEN):
+                raise ValueError("Invalid linear share tensor shape")
+            share_tensor = deserialize_tensor(
+                t_b64,
+                t_shape,
+                dtype=t_dtype,
+                device=runtime.layer_slice.device,
+                target_dtype=runtime.layer_slice.param_dtype,
+            )
+            out = runtime.layer_slice.forward_linear(
+                layer_idx=req.layer_idx,
+                proj=req.proj,
+                hidden=share_tensor,
+                include_bias=req.include_bias,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid linear share payload") from exc
+
+        if runtime.latency_ms > 0:
+            await asyncio.sleep(runtime.latency_ms / 1000.0)
+
+        if runtime.malicious:
+            out = out + torch.randn_like(out) * 5.0
+
+        ret_key_b64 = hop_layer.get("ret_key")
+        if not isinstance(ret_key_b64, str):
+            raise HTTPException(status_code=400, detail="Missing return encryption key")
+        ret_key = base64.b64decode(ret_key_b64, validate=True)
+
+        out_b64, out_shape, out_dtype = serialize_tensor(out, dtype="float32")
+        ret_plain = encode_return_tensor_payload(out_b64, out_shape, out_dtype)
+        wrapped_ret = wrap_return_layer(ret_key, ret_plain)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return LinearForwardResponse(
+            encrypted_tensor=wrapped_ret,
+            tensor_dtype=out_dtype,
+            elapsed_ms=round(elapsed_ms, 2),
+        )
 
     @app.post("/forward", response_model=ForwardResponse)
     async def forward(req: OnionForwardRequest) -> ForwardResponse:

@@ -14,7 +14,7 @@
     <!-- TOP: Network Tabs -->
     <header class="tabbar">
       <div class="tabbar-left">
-        <div class="brand-chip" title="Strata v1.0.0">
+        <div class="brand-chip" title="Strata">
           <img src="/static/strata-icon.svg" alt="Strata" class="brand-logo-sm" />
           <span class="brand-title">Strata</span>
         </div>
@@ -33,7 +33,7 @@
         <div class="sb-net-card">
           <div class="sb-net-top">
             <span id="sb-net-name" class="sb-net-name">Main Swarm</span>
-            <span id="mode-badge" class="badge">v1.0.0</span>
+            <span id="mode-badge" class="badge">v1.0.16</span>
           </div>
           <button id="btn-copy-invite" class="btn secondary xs" style="width:100%;margin-top:8px;" data-i18n="invite">Invite</button>
         </div>
@@ -274,6 +274,8 @@
               <div class="control-row">
                 <label class="chk"><input type="checkbox" id="chk-tee" /> <span data-i18n="tee_only">TEE only</span></label>
                 <label class="chk"><input type="checkbox" id="chk-spot" checked /> Spot-Check</label>
+                <label class="chk" title="Split activations into random additive shares across 2..N peers (zero knowledge per peer)"><input type="checkbox" id="chk-secret-sharing" checked /> <span data-i18n="secret_sharing">Secret Sharing (2..N)</span></label>
+                <label class="field-inline" title="Max random shares per layer (0 = all available peers)"><span data-i18n="max_shares_label">Max shares</span> <input type="number" id="num-max-shares" value="0" min="0" max="64" step="1" style="width:54px;" /></label>
                 <label class="field-inline">Dtype
                   <select id="sel-dtype">
                     <option value="float16" selected>FP16</option>
@@ -472,7 +474,7 @@
                     <p id="inspector-repo-desc" class="subtitle"></p>
                   </div>
                   <div style="display:flex;gap:8px;align-items:center;">
-                    <a id="inspector-repo-link" href="#" target="_blank" rel="noopener" class="btn ghost xs">GitHub ↗</a>
+                    <a id="inspector-repo-link" href="#" target="_blank" rel="noopener noreferrer" class="btn ghost xs">GitHub ↗</a>
                     <button type="button" id="btn-close-inspector" class="close-btn-lg" title="Close">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                     </button>
@@ -691,7 +693,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px;">
                 <div>
                   <strong id="upd-box-title">App Updates (GitHub Releases)</strong>
-                  <span id="upd-current-ver" class="mono" style="margin-left:8px;color:var(--accent);">v1.0.14</span>
+                  <span id="upd-current-ver" class="mono" style="margin-left:8px;color:var(--accent);">v1.0.16</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
                   <button type="button" id="btn-check-update" class="btn secondary xs">Check for updates</button>
@@ -1003,7 +1005,7 @@
         <div id="view-skill-meta" class="muted mono" style="font-size:11.5px;"></div>
         <pre id="view-skill-content" class="skill-viewer-pre mono"></pre>
         <div class="modal-footer">
-          <a id="view-skill-github" href="#" target="_blank" rel="noopener" class="btn secondary hidden">Open on GitHub ↗</a>
+          <a id="view-skill-github" href="#" target="_blank" rel="noopener noreferrer" class="btn secondary hidden">Open on GitHub ↗</a>
           <button type="button" class="btn primary" data-close-modal="modal-skill-view" data-i18n="close">Close</button>
         </div>
       </div>

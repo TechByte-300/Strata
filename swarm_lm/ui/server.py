@@ -533,6 +533,9 @@ class ChatRequest(BaseModel):
     top_p: float = 0.9
     repetition_penalty: float = 1.15
     tensor_dtype: str | None = None
+    secret_sharing: bool = False
+    min_shares: int = 2
+    max_shares: int | None = None
 
 
 class OpenAIChatRequest(BaseModel):
@@ -1292,6 +1295,7 @@ def create_ui_app(
             "release_url": update_state["release_url"],
             "asset_name": update_state["asset_name"],
             "sha256_verified": update_state["sha256_verified"],
+            "sigstore_verified": update_state["sigstore_verified"],
             "error": update_state["error"],
         }
         return data
@@ -1311,10 +1315,12 @@ def create_ui_app(
         "asset_size": 0,
         "download_url": None,
         "sha256_url": None,
+        "sigstore_url": None,
         "progress": 0,
         "message": "",
         "downloaded_path": None,
         "sha256_verified": False,
+        "sigstore_verified": False,
         "checked_at": None,
         "error": None,
     }
@@ -2321,6 +2327,9 @@ def create_ui_app(
                     top_p=req.top_p,
                     repetition_penalty=req.repetition_penalty,
                     tensor_dtype=req.tensor_dtype,
+                    secret_sharing=req.secret_sharing,
+                    min_shares=max(2, int(req.min_shares)),
+                    max_shares=req.max_shares if (req.max_shares is None or req.max_shares >= 2) else None,
                 ):
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             except Exception as exc:

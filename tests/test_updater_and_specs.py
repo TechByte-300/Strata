@@ -118,6 +118,41 @@ async def test_check_and_download_github_release(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_check_github_release_falls_back_on_api_rate_limit():
+    """When api.github.com returns 403 rate limit, fall back to github.com/releases/latest + expanded_assets."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com":
+            return httpx.Response(403, json={"message": "API rate limit exceeded"})
+        if request.url.path == "/TechByte-300/Strata/releases/latest":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://github.com/TechByte-300/Strata/releases/tag/v1.0.99"},
+            )
+        if request.url.path == "/TechByte-300/Strata/releases/tag/v1.0.99":
+            return httpx.Response(200, text="<html>Strata v1.0.99</html>")
+        if request.url.path == "/TechByte-300/Strata/releases/expanded_assets/v1.0.99":
+            return httpx.Response(
+                200,
+                text=(
+                    '<a href="/TechByte-300/Strata/releases/download/v1.0.99/StrataSetup-1.0.99.exe">exe</a>'
+                    '<a href="/TechByte-300/Strata/releases/download/v1.0.99/SHA256SUMS.txt">sums</a>'
+                    '<a href="/TechByte-300/Strata/releases/download/v1.0.99/StrataSetup-1.0.99.exe.sigstore.json">sig</a>'
+                ),
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        info = await check_github_release("1.0.15", repo="TechByte-300/Strata", http_client=client)
+        assert info["update_available"] is True
+        assert info["latest_version"] == "1.0.99"
+        assert info["tag_name"] == "v1.0.99"
+        assert info["asset_name"] == "StrataSetup-1.0.99.exe"
+        assert info["download_url"] == "https://github.com/TechByte-300/Strata/releases/download/v1.0.99/StrataSetup-1.0.99.exe"
+        assert info["sha256_url"] == "https://github.com/TechByte-300/Strata/releases/download/v1.0.99/SHA256SUMS.txt"
+        assert info["sigstore_url"] == "https://github.com/TechByte-300/Strata/releases/download/v1.0.99/StrataSetup-1.0.99.exe.sigstore.json"
+
+
+@pytest.mark.asyncio
 async def test_download_rejects_sha256_mismatch(tmp_path: Path):
     payload = b"corrupted-binary"
     bad_sha = "b" * 64
