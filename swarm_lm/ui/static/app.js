@@ -952,6 +952,12 @@ function getModelLogoSrc(modelName) {
   if (repoPart.includes("stable-diffusion") || repoPart.includes("sdxl") || repoPart.includes("sd3") || repoPart.includes("sd-turbo") || ownerLow === "stabilityai") {
     return "/static/logos/stability.svg";
   }
+  if (repoPart.includes("kandinsky") || ownerLow === "kandinskylab" || ownerLow === "kandinsky-community" || ownerLow === "ai-forever") {
+    return "/static/logos/kandinsky.webp";
+  }
+  if (repoPart.includes("yandex") || ownerLow === "yandex") {
+    return "/static/logos/yandex.svg";
+  }
   if (repoPart.includes("smollm") || repoPart.includes("smolvlm") || ownerLow === "huggingfacetb" || ownerLow === "huggingfaceh4") {
     return "/static/logos/huggingface.svg";
   }

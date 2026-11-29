@@ -780,7 +780,7 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.8"
+        data["version"] = "1.0.9"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
@@ -826,6 +826,9 @@ def create_ui_app(
             "minimaxai": "minimax",
             "bytedance-seed": "bytedance",
             "mlx-community": "apple",
+            "kandinskylab": "kandinsky",
+            "kandinsky-community": "kandinsky",
+            "ai-forever": "kandinsky",
         }
         lookup_keys = [key]
         if key in alias_map:
