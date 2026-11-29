@@ -49,6 +49,29 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # When launched via pythonw.exe (silent desktop shortcut), stdout/stderr are None and
+    # child uvicorn processes would crash on sys.stderr.isatty(). Redirect to strata.log
+    # and always spawn child services with python.exe + CREATE_NO_WINDOW.
+    log_path = Path(__file__).resolve().parent / "strata.log"
+    log_file = open(log_path, "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = log_file  # type: ignore[assignment]
+    if sys.stderr is None:
+        sys.stderr = log_file  # type: ignore[assignment]
+
+    worker_python = sys.executable
+    if os.name == "nt" and worker_python.lower().endswith("pythonw.exe"):
+        candidate = Path(worker_python).with_name("python.exe")
+        if candidate.exists():
+            worker_python = str(candidate)
+
+    popen_kwargs: dict[str, object] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    if args.desktop:
+        popen_kwargs["stdout"] = log_file
+        popen_kwargs["stderr"] = log_file
+
     hf_cache_dir = Path(__file__).resolve().parent / ".hf_cache"
     hf_cache_dir.mkdir(parents=True, exist_ok=True)
     child_env = os.environ.copy()
@@ -74,7 +97,7 @@ def main() -> None:
     procs: list[subprocess.Popen[bytes]] = []
     try:
         tracker_cmd = [
-            sys.executable,
+            worker_python,
             "-m",
             "swarm_lm.tracker",
             "--host",
@@ -86,13 +109,13 @@ def main() -> None:
         ]
         if args.secret:
             tracker_cmd += ["--secret", args.secret]
-        print(f"[SwarmLM] Starting Tracker on http://{args.host}:5000 (DB: {args.db}) ...")
-        procs.append(subprocess.Popen(tracker_cmd, env=child_env))
+        print(f"[Strata] Starting Tracker on http://{args.host}:5000 (DB: {args.db}) ...")
+        procs.append(subprocess.Popen(tracker_cmd, env=child_env, **popen_kwargs))  # type: ignore[arg-type]
         time.sleep(1.5)
 
         for node_id, port, layers, tee, lat in slices:
             cmd = [
-                sys.executable,
+                worker_python,
                 "-m",
                 "swarm_lm.seed_node",
                 "--node-id",
@@ -118,12 +141,12 @@ def main() -> None:
                 cmd.append("--tee")
             if args.secret:
                 cmd += ["--secret", args.secret]
-            print(f"[SwarmLM] Starting {node_id} (layers {layers}) on port {port} ...")
-            procs.append(subprocess.Popen(cmd, env=child_env))
+            print(f"[Strata] Starting {node_id} (layers {layers}) on port {port} ...")
+            procs.append(subprocess.Popen(cmd, env=child_env, **popen_kwargs))  # type: ignore[arg-type]
 
         time.sleep(2.5 if args.mode == "demo" else 4.0)
         ui_cmd = [
-            sys.executable,
+            worker_python,
             "-m",
             "swarm_lm.ui.server",
             "--host",
@@ -141,18 +164,24 @@ def main() -> None:
         ]
         if args.secret:
             ui_cmd += ["--secret", args.secret]
-        print(f"[SwarmLM] Starting All-in-One UI on http://{args.host}:{args.ui_port} ...")
-        procs.append(subprocess.Popen(ui_cmd, env=child_env))
+        print(f"[Strata] Starting All-in-One UI on http://{args.host}:{args.ui_port} ...")
+        procs.append(subprocess.Popen(ui_cmd, env=child_env, **popen_kwargs))  # type: ignore[arg-type]
 
         ui_url = f"http://127.0.0.1:{args.ui_port}"
         if args.desktop:
             from swarm_lm.desktop import launch_desktop_window
 
             print(f"\n>>> Launching Strata Desktop ({ui_url}) ...")
+            t0 = time.time()
             app_proc = launch_desktop_window(ui_url, title="Strata")
             if app_proc is not None:
                 procs.append(app_proc)
                 app_proc.wait()
+                # If Edge/Chrome handed off to an existing browser process and exited
+                # immediately (<3s), keep the local backend alive so the window works!
+                if (time.time() - t0) < 3.0:
+                    while True:
+                        time.sleep(1.0)
             return
 
         print(f"\n>>> SwarmLM v1.0 готов! Открой: {ui_url} (или запусти с --desktop для окна приложения)\n")

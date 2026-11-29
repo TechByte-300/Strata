@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 
-def _wait_for_server(url: str, timeout_sec: float = 15.0) -> bool:
+def _wait_for_server(url: str, timeout_sec: float = 30.0) -> bool:
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         try:
@@ -43,27 +43,35 @@ def launch_desktop_window(
     width: int = 1280,
     height: int = 820,
 ) -> subprocess.Popen[bytes] | None:
-    """Open SwarmLM in a standalone native desktop window (no browser address bar or tabs).
+    """Open Strata in a true native desktop application window (pywebview / WebView2).
 
-    Prefers `pywebview` (native Windows Edge WebView2) when installed; falls back to
-    Edge/Chrome standalone `--app=` window mode so it works out of the box on Windows.
-    Returns a Popen handle when launched as an external app-mode process, or None after
-    blocking inside `webview.start()`.
+    Prefers `pywebview` (native Windows WebView2 window with dark background, own taskbar
+    icon, and zero browser chrome). Falls back to Edge/Chrome standalone `--app=` window
+    only if pywebview is unavailable.
     """
-    _wait_for_server(url, timeout_sec=15.0)
+    ready = _wait_for_server(url, timeout_sec=30.0)
+    if not ready:
+        print(f"[Desktop] Local UI server did not respond in time at {url}")
 
     try:
         import webview  # type: ignore[import-not-found]
 
-        webview.create_window(title, url, width=width, height=height, min_size=(960, 640))
+        webview.create_window(
+            title,
+            url,
+            width=width,
+            height=height,
+            min_size=(960, 640),
+            background_color="#0e1015",
+        )
         webview.start()
         return None
-    except ImportError:
-        pass
+    except Exception as exc:
+        print(f"[Desktop] pywebview unavailable ({exc}), falling back to app-mode window...")
 
     browser_bin = _find_chromium_app_binary()
     if not browser_bin:
-        print(f"[Desktop] Не найден pywebview или Edge/Chrome. Откройте вручную: {url}")
+        print(f"[Desktop] Neither pywebview nor Edge/Chrome found. Open manually: {url}")
         return None
 
     profile_dir = Path.home() / ".strata_desktop_profile"
