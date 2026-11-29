@@ -1,36 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="Strata — Decentralized P2P LLM Inference">
-  <defs>
-    <radialGradient id="glow" cx="78%" cy="48%" r="44%">
-      <stop offset="0%" stop-color="#E05A3A" stop-opacity="0.22"/>
-      <stop offset="60%" stop-color="#E05A3A" stop-opacity="0.05"/>
-      <stop offset="100%" stop-color="#161412" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1" fill="#F3EFE6" fill-opacity="0.07"/>
-    </pattern>
-  </defs>
-
-  <!-- Base -->
-  <rect width="1280" height="420" rx="14" fill="#161412"/>
-  <rect width="1280" height="420" rx="14" fill="url(#dots)"/>
-  <rect width="1280" height="420" rx="14" fill="url(#glow)"/>
-
-  <!-- Architectural strata grid -->
-  <g stroke="#2C2723" stroke-width="1" opacity="0.8">
-    <line x1="0" y1="64" x2="1280" y2="64"/>
-    <line x1="0" y1="376" x2="1280" y2="376"/>
-    <line x1="762" y1="0" x2="762" y2="420" stroke-dasharray="4 4"/>
-  </g>
-  <rect x="0" y="0" width="1280" height="4" fill="#E05A3A"/>
-
-  <!-- Top meta strip -->
-  <circle cx="70" cy="34" r="4" fill="#E05A3A"/>
-  <text x="84" y="38" fill="#E05A3A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" letter-spacing="2">DECENTRALIZED P2P LLM INFERENCE</text>
-  <text x="1216" y="38" text-anchor="end" fill="#7D776E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.2">STRATA · OPEN-WEIGHT SWARM</text>
-
-  <!-- Left Hero: Terracotta Interlock Logo + Wordmark -->
-  <g transform="translate(64, 96) scale(0.76)">
-    <rect width="148" height="148" rx="18" fill="#1C1917" stroke="#302B27" stroke-width="2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-label="Strata — Peer-to-peer LLM inference across home PCs">
+  <rect width="1280" height="360" rx="16" fill="#161412"/>
+  <g transform="translate(84, 72) scale(1.46)">
+    <rect width="148" height="148" rx="18" fill="#1E1B18"/>
     <g transform="translate(14,14)">
       <path d="M0 0H44V9H9V19.5H44V48H0V39H35V28.5H0Z" fill="#F3EFE6"/>
       <path d="M50 0H120V9H71V64H62V9H50Z" fill="#F3EFE6"/>
@@ -40,74 +11,6 @@
       <path d="M94.5 85H113.5L120 91.5V120H112V110H96V120H88V91.5Z M98 93H110L112 95V102H96V95Z" fill="#E05A3A" fill-rule="evenodd"/>
     </g>
   </g>
-  <text x="198" y="156" fill="#F3EFE6" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="68" font-weight="800" letter-spacing="4">STRATA</text>
-  <rect x="198" y="172" width="54" height="4" rx="2" fill="#E05A3A"/>
-  <text x="266" y="178" fill="#9B958C" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" letter-spacing="1.6">v0.1 · P2P LAYER SHARDING</text>
-
-  <!-- Subtitle -->
-  <text x="64" y="252" fill="#E5E0D5" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="500">Run open-weight language models across home PCs —</text>
-  <text x="64" y="282" fill="#A69F95" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="19.5" font-weight="400">BitTorrent-style layer sharding, onion privacy &amp; zero-server DHT.</text>
-
-  <!-- Feature Pills -->
-  <g transform="translate(64, 324)">
-    <rect width="152" height="30" rx="6" fill="#1F1C19" stroke="#332E29" stroke-width="1"/>
-    <text x="76" y="19" text-anchor="middle" fill="#D6D0C4" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="0.8">LAZY SAFETENSORS</text>
-  </g>
-  <g transform="translate(226, 324)">
-    <rect width="134" height="30" rx="6" fill="#1F1C19" stroke="#332E29" stroke-width="1"/>
-    <text x="67" y="19" text-anchor="middle" fill="#D6D0C4" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="0.8">ONION ROUTING</text>
-  </g>
-  <g transform="translate(370, 324)">
-    <rect width="122" height="30" rx="6" fill="#1F1C19" stroke="#332E29" stroke-width="1"/>
-    <text x="61" y="19" text-anchor="middle" fill="#D6D0C4" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="0.8">INT8 TENSORS</text>
-  </g>
-  <g transform="translate(502, 324)">
-    <rect width="148" height="30" rx="6" fill="#1F1C19" stroke="#332E29" stroke-width="1"/>
-    <text x="74" y="19" text-anchor="middle" fill="#D6D0C4" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="0.8">ZERO-SERVER DHT</text>
-  </g>
-
-  <!-- Right Side: Strata Architecture Visual -->
-  <g transform="translate(804, 82)">
-    <rect width="406" height="48" rx="8" fill="#1F1C19" stroke="#453E38" stroke-width="1"/>
-    <circle cx="22" cy="24" r="5" fill="#E05A3A"/>
-    <text x="38" y="21" fill="#F3EFE6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" letter-spacing="1">YOUR PC · LOCAL EDGE</text>
-    <text x="38" y="37" fill="#9B958C" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5">Prompts &amp; output never leave your device</text>
-  </g>
-
-  <g stroke="#E05A3A" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.75">
-    <line x1="836" y1="130" x2="836" y2="148"/>
-    <line x1="836" y1="200" x2="836" y2="214"/>
-    <line x1="836" y1="266" x2="836" y2="280"/>
-  </g>
-
-  <g transform="translate(804, 148)">
-    <rect width="388" height="52" rx="8" fill="#1D1A17" stroke="#302B27" stroke-width="1"/>
-    <rect x="0" y="0" width="5" height="52" rx="2.5" fill="#575049"/>
-    <text x="20" y="23" fill="#F3EFE6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="1">PEER 01</text>
-    <text x="20" y="40" fill="#9B958C" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="0.6">LAYERS 00–10</text>
-    <rect x="296" y="14" width="76" height="24" rx="5" fill="#161412" stroke="#2E2925" stroke-width="1"/>
-    <text x="334" y="30" text-anchor="middle" fill="#A69F95" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="0.8">INT8</text>
-  </g>
-
-  <g transform="translate(822, 214)">
-    <rect width="388" height="52" rx="8" fill="#241815" stroke="#E05A3A" stroke-width="1.5"/>
-    <rect x="0" y="0" width="5" height="52" rx="2.5" fill="#E05A3A"/>
-    <text x="20" y="23" fill="#F3EFE6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="1">PEER 02</text>
-    <text x="20" y="40" fill="#9B958C" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="0.6">LAYERS 11–21</text>
-    <rect x="296" y="14" width="76" height="24" rx="5" fill="#161412" stroke="#E05A3A" stroke-width="1"/>
-    <text x="334" y="30" text-anchor="middle" fill="#E05A3A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="0.8">ONION</text>
-  </g>
-
-  <g transform="translate(804, 280)">
-    <rect width="388" height="52" rx="8" fill="#1D1A17" stroke="#302B27" stroke-width="1"/>
-    <rect x="0" y="0" width="5" height="52" rx="2.5" fill="#575049"/>
-    <text x="20" y="23" fill="#F3EFE6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="1">PEER 03</text>
-    <text x="20" y="40" fill="#9B958C" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="0.6">LAYERS 22–32</text>
-    <rect x="296" y="14" width="76" height="24" rx="5" fill="#161412" stroke="#2E2925" stroke-width="1"/>
-    <text x="334" y="30" text-anchor="middle" fill="#A69F95" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="0.8">HOT-SWAP</text>
-  </g>
-
-  <!-- Footer bar -->
-  <text x="64" y="402" fill="#7D776E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.2">github.com/TechByte-300/Strata</text>
-  <text x="1216" y="402" text-anchor="end" fill="#7D776E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.2">OPENAI-COMPATIBLE API · WINDOWS / LINUX / MACOS</text>
+  <text x="348" y="188" fill="#F3EFE6" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="112" font-weight="700" letter-spacing="-2.5">Strata</text>
+  <text x="352" y="248" fill="#9B958C" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="34" font-weight="400">Peer-to-peer LLM inference across home PCs.</text>
 </svg>
