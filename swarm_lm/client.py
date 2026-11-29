@@ -1,17 +1,24 @@
-"""SwarmLM v1.0 Client Orchestrator: persistent pool, multi-turn, top_p/repetition_penalty, INT8, hot-swap, and Spot-Check."""
+"""SwarmLM v1.0 Client Orchestrator: end-to-end onion-encrypted tensors, isolated per-hop sessions, Ed25519 spot-checks, and hot-swap."""
 
 from __future__ import annotations
 
 import random
+import secrets
 import time
-import uuid
 from typing import Any, AsyncIterator
 
 import httpx
 import torch
 import torch.nn.functional as F
 
-from swarm_lm.crypto import deserialize_tensor, serialize_tensor, wrap_onion
+from swarm_lm.crypto import (
+    SigningKeyPair,
+    deserialize_tensor,
+    encrypt_tensor_for_hop,
+    peel_return_onion,
+    serialize_tensor,
+    wrap_onion_with_keys,
+)
 from swarm_lm.model_slice import EdgeModelInterface
 from swarm_lm.protocol import (
     ChainRequest,
@@ -21,6 +28,7 @@ from swarm_lm.protocol import (
     OnionForwardRequest,
     SpotCheckReport,
 )
+from swarm_lm.tracker import _spot_sign_payload
 
 
 def sample_next_token(
@@ -78,6 +86,7 @@ class SwarmClient:
         self.tracker_url = tracker_url.rstrip("/")
         self.edge_model = edge_model
         self.secret = secret
+        self.sign_keypair = SigningKeyPair.generate()
         self._external_client = http_client
         self._pool: httpx.AsyncClient | None = None
 
@@ -92,6 +101,7 @@ class SwarmClient:
                 timeout=25.0,
                 limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
                 headers=self._headers(),
+                follow_redirects=False,
             )
         return self._pool
 
@@ -99,6 +109,10 @@ class SwarmClient:
         if self._pool is not None:
             await self._pool.aclose()
             self._pool = None
+
+    @staticmethod
+    def _new_hop_sids(count: int) -> list[str]:
+        return [f"h-{secrets.token_hex(16)}" for _ in range(count)]
 
     async def request_chain(
         self,
@@ -124,20 +138,26 @@ class SwarmClient:
         self,
         hops: list[HopInfo],
         hidden: torch.Tensor,
-        session_id: str,
+        hop_sids: list[str],
         start_pos: int,
         is_prefill: bool,
         tensor_dtype: str,
     ) -> tuple[torch.Tensor, float]:
-        envelope = wrap_onion([(h.url, h.public_key_b64) for h in hops])
+        envelope, return_keys = wrap_onion_with_keys(
+            [(h.url, h.public_key_b64) for h in hops],
+            hop_session_ids=hop_sids,
+        )
         b64, shape, dtype = serialize_tensor(hidden, dtype=tensor_dtype)
+        # Encrypt activation tensor end-to-end for hop 0 (no plaintext tensors on the wire)
+        enc_tensor = encrypt_tensor_for_hop(hops[0].public_key_b64, b64, shape, dtype)
         payload = OnionForwardRequest(
-            session_id=session_id,
+            session_id="opaque",
             start_pos=start_pos,
             is_prefill=is_prefill,
             onion_envelope=envelope,
-            tensor_b64=b64,
-            tensor_shape=shape,
+            encrypted_tensor=enc_tensor,
+            tensor_b64="",
+            tensor_shape=[],
             tensor_dtype=dtype,
         )
         client = self._get_client()
@@ -148,15 +168,19 @@ class SwarmClient:
         )
         resp.raise_for_status()
         fw = ForwardResponse.model_validate(resp.json())
-        out = deserialize_tensor(fw.tensor_b64, fw.tensor_shape, fw.tensor_dtype, device="cpu")
+        if fw.encrypted_tensor:
+            out_b64, out_shape, out_dtype = peel_return_onion(return_keys, fw.encrypted_tensor)
+        else:
+            out_b64, out_shape, out_dtype = fw.tensor_b64, fw.tensor_shape, fw.tensor_dtype
+        out = deserialize_tensor(out_b64, out_shape, out_dtype, device="cpu")
         return out, fw.elapsed_ms
 
-    async def _clear_remote_session(self, hops: list[HopInfo], session_id: str) -> None:
+    async def _clear_remote_session(self, hops: list[HopInfo], hop_sids: list[str]) -> None:
         client = self._get_client()
-        for hop in hops:
+        for hop, sid in zip(hops, hop_sids):
             try:
                 await client.delete(
-                    f"{hop.url.rstrip('/')}/session/{session_id}",
+                    f"{hop.url.rstrip('/')}/session/{sid}",
                     headers=self._headers(),
                     timeout=2.0,
                 )
@@ -180,13 +204,13 @@ class SwarmClient:
         alt_hops = list(active_hops)
         alt_hops[seg_idx] = backup_hop
 
-        check_sid = f"spot-{uuid.uuid4().hex[:8]}"
+        check_sids = self._new_hop_sids(len(alt_hops))
         emb = self.edge_model.embed(all_tokens, start_pos=0)
         try:
             ref_out, _ = await self._forward_chain(
                 alt_hops,
                 emb,
-                session_id=check_sid,
+                hop_sids=check_sids,
                 start_pos=0,
                 is_prefill=True,
                 tensor_dtype=tensor_dtype,
@@ -194,12 +218,13 @@ class SwarmClient:
         except Exception:
             return None
         finally:
-            await self._clear_remote_session(alt_hops, check_sid)
+            await self._clear_remote_session(alt_hops, check_sids)
 
         v1 = primary_out[0, -1].float()
         v2 = ref_out[0, -1].float()
         cos_sim = float(F.cosine_similarity(v1.unsqueeze(0), v2.unsqueeze(0)).item())
 
+        now = time.time()
         report = SpotCheckReport(
             reporter_id=self.client_id,
             target_node_id=active_hops[seg_idx].node_id,
@@ -207,7 +232,10 @@ class SwarmClient:
             layer_start=seg.layer_start,
             layer_end=seg.layer_end,
             cosine_similarity=cos_sim,
+            reporter_pub_b64=self.sign_keypair.public_key_b64,
+            timestamp=now,
         )
+        report.signature_b64 = self.sign_keypair.sign_obj(_spot_sign_payload(report))
         client = self._get_client()
         resp = await client.post(
             f"{self.tracker_url}/spot_check",
@@ -253,16 +281,17 @@ class SwarmClient:
         repetition_penalty: float = 1.0,
         tensor_dtype: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Stream generated tokens with onion routing, INT8/FP16/FP32, hot-swap recovery, and Spot-Check."""
+        """Stream generated tokens with onion-encrypted activations, isolated hop sessions, hot-swap recovery, and Spot-Check."""
         dtype_to_use = tensor_dtype or self.edge_model.tensor_dtype
         excluded: list[str] = []
         chain = await self.request_chain(require_tee=require_tee, exclude_nodes=excluded)
         active_hops = [seg.primary for seg in chain.segments]
-        session_id = f"sess-{uuid.uuid4().hex[:10]}"
+        active_hop_sids = self._new_hop_sids(len(active_hops))
+        client_session_id = f"sess-{secrets.token_hex(8)}"
 
         yield {
             "event": "chain_ready",
-            "session_id": session_id,
+            "session_id": client_session_id,
             "hops": [h.model_dump() for h in active_hops],
             "estimated_latency_ms": chain.estimated_latency_ms,
             "priority_tier": chain.priority_tier,
@@ -283,7 +312,7 @@ class SwarmClient:
             start_pos: int,
             is_prefill: bool,
         ) -> tuple[torch.Tensor, float, list[dict[str, Any]]]:
-            nonlocal chain, active_hops, session_id
+            nonlocal chain, active_hops, active_hop_sids
             events: list[dict[str, Any]] = []
             for _attempt in range(3):
                 emb = self.edge_model.embed(tokens_to_send, start_pos=start_pos)
@@ -291,7 +320,7 @@ class SwarmClient:
                     out, elapsed = await self._forward_chain(
                         active_hops,
                         emb,
-                        session_id=session_id,
+                        hop_sids=active_hop_sids,
                         start_pos=start_pos,
                         is_prefill=is_prefill,
                         tensor_dtype=dtype_to_use,
@@ -304,7 +333,7 @@ class SwarmClient:
 
                     chain = await self.request_chain(require_tee=require_tee, exclude_nodes=excluded)
                     active_hops = [seg.primary for seg in chain.segments]
-                    session_id = f"sess-{uuid.uuid4().hex[:10]}"
+                    active_hop_sids = self._new_hop_sids(len(active_hops))
                     events.append(
                         {
                             "event": "hot_swap",
@@ -338,7 +367,7 @@ class SwarmClient:
                             excluded.append(sc["target"])
                             chain = await self.request_chain(require_tee=require_tee, exclude_nodes=excluded)
                             active_hops = [s.primary for s in chain.segments]
-                            session_id = f"sess-{uuid.uuid4().hex[:10]}"
+                            active_hop_sids = self._new_hop_sids(len(active_hops))
                             hidden, elapsed_ms, _ = await _execute_with_recovery(
                                 all_tokens, start_pos=0, is_prefill=True
                             )
@@ -412,4 +441,4 @@ class SwarmClient:
                 "tokens_generated": len(generated_tokens),
             }
         finally:
-            await self._clear_remote_session(active_hops, session_id)
+            await self._clear_remote_session(active_hops, active_hop_sids)

@@ -6,14 +6,15 @@ on:
       - "v*"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 jobs:
   build-windows-installer:
     runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -53,13 +54,17 @@ jobs:
           }
           $exe = Get-ChildItem -Path dist -Filter "StrataSetup-*.exe" | Select-Object -First 1
           $pfxPath = Join-Path $env:RUNNER_TEMP "strata_codesign.pfx"
-          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERT_B64))
-          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $signtool) { throw "signtool.exe not found" }
-          & $signtool.FullName sign /f $pfxPath /p $env:CERT_PWD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $exe.FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $signtool.FullName verify /pa /v $exe.FullName
-          Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERT_B64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe not found" }
+            & $signtool.FullName sign /f $pfxPath /p $env:CERT_PWD /fd SHA256 /tr "https://timestamp.digicert.com" /td SHA256 $exe.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $signtool.FullName verify /pa /v $exe.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
           # Recompute SHA256SUMS.txt after Authenticode signature
           $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($exe.Name)" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII

@@ -106,10 +106,45 @@ def prompt_restart_existing(title: str = "Strata") -> bool:
     return int(res) == IDYES
 
 
+def _is_strata_process_win(pid: int, app_dir: Path | None = None) -> bool:
+    """Verify via Win32_Process that `pid` actually belongs to Strata before terminating it."""
+    if os.name != "nt" or pid <= 0:
+        return False
+    try:
+        out = subprocess.check_output(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                "$p = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + [int]$args[0]); "
+                "if ($p) { Write-Output ($p.Name + '|' + $p.CommandLine) }",
+                str(int(pid)),
+            ],
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            timeout=4.0,
+        ).decode("utf-8", errors="ignore").strip()
+        if not out:
+            return False
+        name, _, cmdline = out.partition("|")
+        name_low = name.strip().lower()
+        cmd_low = cmdline.lower()
+        if name_low == "strata.exe":
+            return True
+        if name_low.startswith("python") and ("run_swarm.py" in cmd_low or "swarm_lm." in cmd_low):
+            if app_dir is not None:
+                return str(app_dir.resolve()).lower() in cmd_low or "run_swarm.py" in cmd_low
+            return True
+        return False
+    except Exception:
+        return False
+
+
 def terminate_existing_strata(pid_file: Path, exclude_pid: int | None = None, ports_to_wait: tuple[int, ...] = (5000, 8080)) -> list[int]:
-    """Terminate existing Strata PID from pid_file plus any stale Strata/swarm_lm background processes."""
+    """Terminate existing Strata PID from pid_file (after process identity check) plus stale Strata processes."""
     current_pid = exclude_pid or os.getpid()
     parent_pid = os.getppid()
+    app_dir = pid_file.resolve().parent
     killed: list[int] = []
 
     pids_to_kill: set[int] = set()
@@ -117,22 +152,28 @@ def terminate_existing_strata(pid_file: Path, exclude_pid: int | None = None, po
         try:
             data = json.loads(pid_file.read_text(encoding="utf-8"))
             old_pid = int(data.get("pid", 0))
-            if old_pid > 0 and old_pid not in (current_pid, parent_pid) and is_pid_alive(old_pid):
+            if (
+                old_pid > 0
+                and old_pid not in (current_pid, parent_pid)
+                and is_pid_alive(old_pid)
+                and (os.name != "nt" or _is_strata_process_win(old_pid, app_dir=app_dir))
+            ):
                 pids_to_kill.add(old_pid)
         except Exception:
             pass
 
     if os.name == "nt":
-        # Find any stale Strata.exe or old multi-process python/swarm_lm leftovers safely by command line
+        # Find any stale Strata.exe or Strata run_swarm.py leftovers belonging to this install directory
         ps_cmd = (
+            "$dir = $args[0].ToLowerInvariant(); "
             "Get-CimInstance Win32_Process | Where-Object { "
             "($_.Name -eq 'Strata.exe') -or "
-            "(($_.Name -like 'python*') -and ($_.CommandLine -match 'run_swarm\\.py|swarm_lm\\.')) "
+            "(($_.Name -like 'python*') -and ($_.CommandLine -match 'run_swarm\\.py') -and ($_.CommandLine.ToLowerInvariant().Contains($dir))) "
             "} | Select-Object -ExpandProperty ProcessId"
         )
         try:
             out = subprocess.check_output(
-                ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
+                ["powershell.exe", "-NoProfile", "-Command", ps_cmd, str(app_dir)],
                 stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
                 timeout=6.0,

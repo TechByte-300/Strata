@@ -6,9 +6,12 @@ import asyncio
 import base64
 import io
 import random
+import re
 from collections import deque
 from pathlib import Path
 from typing import Any, AsyncIterator
+
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 import torch
 
@@ -49,7 +52,10 @@ def topological_order(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) 
 def _safe_workspace_path(root_str: str | None, rel: str) -> Path:
     if not root_str:
         raise ValueError("No workspace folder is bound. Bind a project folder in Studio first.")
-    root = Path(root_str).expanduser().resolve()
+    raw_root = str(root_str).strip()
+    if raw_root.startswith("\\\\") or raw_root.startswith("//"):
+        raise ValueError("UNC network paths are not allowed as workspace root.")
+    root = Path(raw_root).expanduser().resolve()
     target = (root / rel.strip()).resolve()
     if target != root and root not in target.parents:
         raise ValueError("Path escapes workspace root.")
@@ -68,6 +74,9 @@ def _run_diffusers_generation(
     seed: int,
     cache_dir: str | Path | None = None,
 ) -> dict[str, Any]:
+    clean_repo = str(repo or "").strip()
+    if not _HF_REPO_RE.match(clean_repo):
+        raise ValueError("Invalid HuggingFace repository ID (expected 'owner/repo').")
     try:
         from diffusers import AutoPipelineForText2Image  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -78,14 +87,15 @@ def _run_diffusers_generation(
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.float32
-    local_cache = get_model_cache_dir(cache_dir) / _model_slug(repo)
+    local_cache = get_model_cache_dir(cache_dir) / _model_slug(clean_repo)
     local_cache.mkdir(parents=True, exist_ok=True)
 
     pipe = AutoPipelineForText2Image.from_pretrained(
-        repo,
+        clean_repo,
         torch_dtype=dtype,
         cache_dir=str(local_cache),
         use_safetensors=True,
+        trust_remote_code=False,
     )
     pipe = pipe.to(device)
 
@@ -119,6 +129,7 @@ async def execute_workflow_stream(
     workspace_root: str | None = None,
     skills_dir: str | Path | None = None,
     cache_dir: str | Path | None = None,
+    allow_write: bool = True,
 ) -> AsyncIterator[dict[str, Any]]:
     """Execute a visual node workflow in topological order and stream live per-node progress events."""
     order = topological_order(nodes, edges)
@@ -246,6 +257,8 @@ async def execute_workflow_stream(
                 yield {"event": "node_done", "node_id": nid, "outputs": out, "preview": txt}
 
             elif ntype == "save_file":
+                if not allow_write:
+                    raise PermissionError("Workspace is in read-only mode — saving files is blocked.")
                 rel = str(data.get("rel_path") or "").strip()
                 if not rel:
                     raise ValueError("Specify an output relative file path.")

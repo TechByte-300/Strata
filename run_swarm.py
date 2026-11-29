@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -110,7 +111,10 @@ class InProcessCluster:
         self.latency_ms = max(0.0, latency_ms)
         self.dtype = dtype
         self.db_path = db_path
-        self.secret = secret
+        self.secret = secret or os.environ.get("STRATA_SWARM_SECRET")
+        self.api_token = os.environ.get("STRATA_API_TOKEN") or secrets.token_urlsafe(32)
+        self.seed_admin_token = secrets.token_urlsafe(32)
+        self.tracker_admin_token = secrets.token_urlsafe(32)
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -297,7 +301,7 @@ class InProcessCluster:
                             "Strata P2P layer sharding requires a safetensors HuggingFace repo."
                         ) from exc
                     raise
-                cfg = AutoConfig.from_pretrained(Path(cfg_path).parent)
+                cfg = AutoConfig.from_pretrained(Path(cfg_path).parent, trust_remote_code=False)
                 layers = int(getattr(cfg, "num_hidden_layers", 0) or getattr(getattr(cfg, "text_config", None), "num_hidden_layers", 0) or 0)
                 if layers <= 0:
                     raise ValueError(f"Could not determine num_hidden_layers in config.json for {model_name}")
@@ -382,6 +386,7 @@ class InProcessCluster:
                     latency_ms=lat,
                     tee_enabled=tee,
                     secret=self.secret,
+                    admin_token=self.seed_admin_token,
                 )
                 seed_srv = self._make_server(create_seed_app(rt), port)
                 self._servers.append(seed_srv)
@@ -412,7 +417,11 @@ class InProcessCluster:
             )
 
     async def _run_all(self) -> None:
-        self._tracker_state = TrackerState(db_path=self.db_path, secret=self.secret)
+        self._tracker_state = TrackerState(
+            db_path=self.db_path,
+            secret=self.secret,
+            admin_token=self.tracker_admin_token,
+        )
         tracker_app = create_tracker_app(self._tracker_state)
         tracker_srv = self._make_server(tracker_app, self.tracker_port)
         self._servers.append(tracker_srv)
@@ -436,6 +445,11 @@ class InProcessCluster:
                 loading_state=self.loading_state,
                 on_load_model=self.request_load_model,
                 on_unload_model=self.request_unload_model,
+                api_token=self.api_token,
+                local_seed_admin_token=self.seed_admin_token,
+                tracker_admin_token=self.tracker_admin_token,
+                strict_workspace_roots=True,
+                enforce_localhost_host=(self.host in ("127.0.0.1", "localhost", "::1")),
             )
             self._ui_app = ui_app
             ui_srv = self._make_server(ui_app, self.ui_port)
@@ -478,6 +492,7 @@ class InProcessCluster:
                 latency_ms=lat,
                 tee_enabled=tee,
                 secret=self.secret,
+                admin_token=self.seed_admin_token,
             )
             seed_srv = self._make_server(create_seed_app(rt), port)
             self._servers.append(seed_srv)
@@ -494,6 +509,11 @@ class InProcessCluster:
             secret=self.secret,
             loading_state=self.loading_state,
             on_unload_model=self.request_unload_model,
+            api_token=self.api_token,
+            local_seed_admin_token=self.seed_admin_token,
+            tracker_admin_token=self.tracker_admin_token,
+            strict_workspace_roots=True,
+            enforce_localhost_host=(self.host in ("127.0.0.1", "localhost", "::1")),
         )
         self._ui_app = ui_app
         ui_srv = self._make_server(ui_app, self.ui_port)

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import inspect
 import json
 import math
 import os
+import re
 import shutil
 import threading
 import time
@@ -277,6 +279,8 @@ class TinyLayerSlice:
         start_pos: int,
         is_prefill: bool = False,
     ) -> torch.Tensor:
+        if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192 or start_pos < 0 or start_pos > 32768:
+            raise ValueError("Activation tensor dimensions or start_pos exceed allowed bounds")
         x = hidden.to(device=self.device, dtype=self.param_dtype)
         past_list = None if is_prefill else self._kv_cache.get(session_id)
         if past_list is None:
@@ -326,13 +330,75 @@ def get_model_cache_dir(cache_dir: str | Path | None = None) -> Path:
 
 
 def _model_slug(model_name: str) -> str:
-    return model_name.strip().replace("/", "--").replace("\\", "--")
+    raw = str(model_name or "").strip().replace("/", "--").replace("\\", "--")
+    clean = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw)
+    if not clean or clean in (".", "..") or ".." in clean:
+        raise ValueError(f"Invalid model name for cache path: {model_name!r}")
+    return clean
+
+
+def _safe_shard_dest(local_dir: Path, filename: str) -> Path:
+    """Validate that a safetensors shard filename cannot traverse outside `local_dir`."""
+    fname = str(filename or "").strip()
+    if not fname or fname.startswith(("/", "\\")) or ".." in Path(fname).parts:
+        raise ValueError(f"Invalid shard filename (path traversal blocked): {filename!r}")
+    if not fname.lower().endswith(".safetensors"):
+        raise ValueError(f"Blocked non-safetensors weight file: {filename!r}")
+    root = local_dir.resolve()
+    dest = (root / fname).resolve()
+    if root not in dest.parents:
+        raise ValueError(f"Shard path escapes model cache directory: {filename!r}")
+    return dest
+
+
+def _extract_expected_sha256_from_headers(headers: Any) -> str | None:
+    """Extract 64-hex SHA-256 digest from HuggingFace LFS X-Linked-Etag / ETag header if present."""
+    for hname in ("x-linked-etag", "etag"):
+        val = str(headers.get(hname) or "").strip().strip('"').strip("'").removeprefix("W/").strip('"')
+        if re.fullmatch(r"[0-9a-fA-F]{64}", val):
+            return val.lower()
+    return None
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _record_verified_shard_hash(local_dir: Path, filename: str, sha256_hex: str) -> None:
+    meta_file = local_dir / ".strata_sha256.json"
+    data: dict[str, str] = {}
+    if meta_file.exists():
+        try:
+            loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = {str(k): str(v) for k, v in loaded.items()}
+        except Exception:
+            pass
+    data[filename] = sha256_hex
+    try:
+        meta_file.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def select_required_shards(weight_map: dict[str, str], needed_keys: list[str]) -> list[str]:
-    """Return sorted unique shard filenames containing at least one tensor in needed_keys."""
+    """Return sorted unique safetensors shard filenames containing at least one tensor in needed_keys."""
     needed = set(needed_keys)
-    return sorted({shard for tensor_name, shard in weight_map.items() if tensor_name in needed})
+    out: set[str] = set()
+    for tensor_name, shard in weight_map.items():
+        if tensor_name in needed:
+            s = str(shard or "").strip()
+            if not s or s.startswith(("/", "\\")) or ".." in Path(s).parts or not s.lower().endswith(".safetensors"):
+                raise ValueError(f"Invalid shard entry in weight_map: {shard!r}")
+            out.add(s)
+    return sorted(out)
 
 
 def get_cache_stats(cache_dir: str | Path | None = None) -> dict[str, Any]:
@@ -389,7 +455,10 @@ def clear_model_cache(
 
     if root.exists():
         if model_name:
-            target = root / _model_slug(model_name)
+            slug = _model_slug(model_name)
+            target = (root / slug).resolve()
+            if root not in target.parents:
+                raise ValueError(f"Refusing to delete path outside cache root: {model_name!r}")
             if target.exists() and target.is_dir():
                 shutil.rmtree(target, ignore_errors=True)
         else:
@@ -438,13 +507,27 @@ def _download_file_parallel(
         head.raise_for_status()
         total_size = int(head.headers.get("content-length") or 0)
         accepts_ranges = "bytes" in (head.headers.get("accept-ranges") or "").lower()
+        expected_sha = _extract_expected_sha256_from_headers(head.headers)
 
         if dest.exists() and total_size > 0 and dest.stat().st_size == total_size:
-            if log_cb:
-                log_cb(f"Cache hit: {dest.name} ({_format_bytes(total_size)})")
-            if progress_cb:
-                progress_cb(total_size, total_size, dest.name)
-            return dest
+            if expected_sha:
+                actual_cached = _file_sha256(dest)
+                if not hmac.compare_digest(actual_cached, expected_sha):
+                    if log_cb:
+                        log_cb(f"Cached shard {dest.name} failed SHA-256 verification; re-downloading...")
+                else:
+                    _record_verified_shard_hash(dest.parent, dest.name, actual_cached)
+                    if log_cb:
+                        log_cb(f"Cache hit (SHA-256 verified): {dest.name} ({_format_bytes(total_size)})")
+                    if progress_cb:
+                        progress_cb(total_size, total_size, dest.name)
+                    return dest
+            else:
+                if log_cb:
+                    log_cb(f"Cache hit: {dest.name} ({_format_bytes(total_size)})")
+                if progress_cb:
+                    progress_cb(total_size, total_size, dest.name)
+                return dest
 
         if log_cb:
             size_lbl = _format_bytes(total_size) if total_size > 0 else "unknown size"
@@ -506,14 +589,21 @@ def _download_file_parallel(
                             wf.write(data)
                             _report(len(data))
 
+    actual_sha = _file_sha256(part)
+    if expected_sha and not hmac.compare_digest(actual_sha, expected_sha):
+        part.unlink(missing_ok=True)
+        raise ValueError(
+            f"SHA-256 verification failed for {dest.name}: expected {expected_sha[:12]}..., got {actual_sha[:12]}..."
+        )
     part.replace(dest)
+    _record_verified_shard_hash(dest.parent, dest.name, actual_sha)
     elapsed = max(0.05, time.monotonic() - t0)
     final_sz = total_size or downloaded
     if progress_cb and final_sz > 0:
         progress_cb(final_sz, final_sz, dest.name)
     if log_cb:
         speed_mb = (final_sz / (1024 * 1024)) / elapsed if final_sz > 0 else 0.0
-        log_cb(f"Downloaded {dest.name} ({_format_bytes(final_sz)} in {elapsed:.1f}s · {speed_mb:.1f} MB/s)")
+        log_cb(f"Downloaded {dest.name} ({_format_bytes(final_sz)} in {elapsed:.1f}s · {speed_mb:.1f} MB/s · SHA-256 {actual_sha[:10]})")
     return dest
 
 
@@ -525,10 +615,10 @@ def _download_hf_shard_fast(
     progress_cb: Callable[[int, int, str], None] | None = None,
     log_cb: Callable[[str], None] | None = None,
 ) -> Path:
-    """Download a single HF shard using multi-threaded HTTP Range, with hf_hub_download fallback."""
+    """Download a single HF safetensors shard with path-traversal protection and SHA-256 verification."""
     import huggingface_hub
 
-    dest = local_dir / filename
+    dest = _safe_shard_dest(local_dir, filename)
     hf_hub_url = getattr(huggingface_hub, "hf_hub_url", None)
     if hf_hub_url is not None and workers > 1:
         try:
@@ -543,11 +633,15 @@ def _download_hf_shard_fast(
                 progress_cb=progress_cb,
                 log_cb=log_cb,
             )
+        except ValueError:
+            raise
         except Exception as exc:
             if log_cb:
                 log_cb(f"Parallel stream fallback for {filename} ({exc}); switching to hf_hub_download...")
 
     path = Path(huggingface_hub.hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(local_dir)))
+    if path.exists():
+        _record_verified_shard_hash(local_dir, filename, _file_sha256(path))
     if log_cb:
         try:
             sz = path.stat().st_size
@@ -620,8 +714,10 @@ def download_hf_shards(
                 progress_cb=progress_cb,
                 log_cb=log_cb,
             )
-        resolved = {k: local_dir / v for k, v in weight_map.items() if v in required_shards}
+        resolved = {k: _safe_shard_dest(local_dir, v) for k, v in weight_map.items() if v in required_shards}
         return local_dir, resolved
+    except ValueError:
+        raise
     except Exception:
         pass
 
@@ -641,14 +737,13 @@ def download_hf_shards(
 
         with safe_open(str(single_path), framework="pt", device="cpu") as f:
             return local_dir, {k: single_path for k in f.keys()}
-    except Exception:
-        pass
-
-    # 5. Final fallback for legacy non-safetensors checkpoints
-    if log_cb:
-        log_cb("Falling back to full HuggingFace snapshot_download...")
-    snap_dir = Path(snapshot_download(repo_id=model_name, local_dir=str(local_dir)))
-    return snap_dir, _resolve_safetensors_map(snap_dir)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(
+            f"Repository '{model_name}' does not provide safetensors weights. "
+            "Executable pickle checkpoints (.bin/.pt) are strictly blocked by Strata security policy."
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -661,7 +756,7 @@ def _resolve_safetensors_map(local_dir: Path) -> dict[str, Path] | None:
     if index_file.exists():
         data = json.loads(index_file.read_text(encoding="utf-8"))
         weight_map = data.get("weight_map", {})
-        return {k: local_dir / v for k, v in weight_map.items()}
+        return {k: _safe_shard_dest(local_dir, v) for k, v in weight_map.items()}
 
     single_file = local_dir / "model.safetensors"
     if single_file.exists():
@@ -674,15 +769,30 @@ def _resolve_safetensors_map(local_dir: Path) -> dict[str, Path] | None:
 
 
 def _build_lightweight_hf_manifest(model_name: str, config: Any, local_dir: Path) -> ModelManifest:
-    """Build deterministic ModelManifest from HF config without loading full model weights into RAM."""
+    """Build deterministic ModelManifest from HF config and verified local safetensors shard SHA-256 digests."""
     num_layers = int(config.num_hidden_layers)
     hidden_size = int(config.hidden_size)
     vocab_size = int(config.vocab_size)
     cfg_digest = hashlib.sha256(f"{model_name}:{config.to_json_string()}".encode("utf-8")).hexdigest()
+
+    # Load verified local shard SHA-256 digests when present so manifest blocks bind to real weight hashes
+    shard_hashes: dict[str, str] = {}
+    hash_file = local_dir / ".strata_sha256.json"
+    if hash_file.exists():
+        try:
+            loaded = json.loads(hash_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                shard_hashes = {str(k): str(v) for k, v in loaded.items()}
+        except Exception:
+            shard_hashes = {}
+    shard_fingerprint = hashlib.sha256(
+        json.dumps(shard_hashes, sort_keys=True).encode("utf-8")
+    ).hexdigest() if shard_hashes else ""
+
     blocks = [
         LayerBlock(
             index=i,
-            sha256=hashlib.sha256(f"{cfg_digest}:layer:{i}".encode("utf-8")).hexdigest(),
+            sha256=hashlib.sha256(f"{cfg_digest}:{shard_fingerprint}:layer:{i}".encode("utf-8")).hexdigest(),
             size_bytes=0,
         )
         for i in range(num_layers)
@@ -694,7 +804,7 @@ def _build_lightweight_hf_manifest(model_name: str, config: Any, local_dir: Path
         num_layers=num_layers,
         hidden_size=hidden_size,
         vocab_size=vocab_size,
-        edge_sha256=hashlib.sha256(f"{cfg_digest}:edge".encode("utf-8")).hexdigest(),
+        edge_sha256=hashlib.sha256(f"{cfg_digest}:{shard_fingerprint}:edge".encode("utf-8")).hexdigest(),
         blocks=blocks,
     )
 
@@ -748,48 +858,43 @@ class HFEdgeModel:
             progress_cb=progress_cb,
             log_cb=log_cb,
         )
-        config = AutoConfig.from_pretrained(local_dir)
+        config = AutoConfig.from_pretrained(local_dir, trust_remote_code=False)
         self.config = config
-        self.tokenizer = AutoTokenizer.from_pretrained(local_dir)
+        self.tokenizer = AutoTokenizer.from_pretrained(local_dir, trust_remote_code=False)
         self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)
         self._eos_token_ids = self._collect_eos_ids(config, self.tokenizer, local_dir)
 
-        if weight_map is not None:
-            with torch.device("meta"):
-                skeleton = AutoModelForCausalLM.from_config(config)
+        if weight_map is None:
+            raise ValueError("Refusing to load non-safetensors checkpoint (pickle execution is blocked)")
 
-            self.embed_tokens = skeleton.model.embed_tokens
-            self.norm = skeleton.model.norm
-            self.lm_head = skeleton.lm_head
+        with torch.device("meta"):
+            skeleton = AutoModelForCausalLM.from_config(config, trust_remote_code=False)
 
-            edge_keys = [
-                k
-                for k in weight_map
-                if k.startswith("model.embed_tokens.")
-                or k.startswith("model.norm.")
-                or k.startswith("lm_head.")
-            ]
-            tensors = _load_keys_from_safetensors(weight_map, edge_keys, device, self.param_dtype)
+        self.embed_tokens = skeleton.model.embed_tokens
+        self.norm = skeleton.model.norm
+        self.lm_head = skeleton.lm_head
 
-            embed_sd = {k.removeprefix("model.embed_tokens."): v for k, v in tensors.items() if k.startswith("model.embed_tokens.")}
-            norm_sd = {k.removeprefix("model.norm."): v for k, v in tensors.items() if k.startswith("model.norm.")}
-            head_sd = {k.removeprefix("lm_head."): v for k, v in tensors.items() if k.startswith("lm_head.")}
+        edge_keys = [
+            k
+            for k in weight_map
+            if k.startswith("model.embed_tokens.")
+            or k.startswith("model.norm.")
+            or k.startswith("lm_head.")
+        ]
+        tensors = _load_keys_from_safetensors(weight_map, edge_keys, device, self.param_dtype)
 
-            self.embed_tokens.load_state_dict(embed_sd, assign=True)
-            self.norm.load_state_dict(norm_sd, assign=True)
-            if head_sd:
-                self.lm_head.load_state_dict(head_sd, assign=True)
-            elif "weight" in embed_sd:
-                # Tied embeddings (SmolLM2, Qwen2.5, etc.)
-                self.lm_head.load_state_dict({"weight": embed_sd["weight"]}, assign=True)
-            del skeleton
-        else:
-            full = AutoModelForCausalLM.from_pretrained(local_dir, dtype=self.param_dtype)
-            full.eval()
-            self.embed_tokens = full.model.embed_tokens.to(device)
-            self.norm = full.model.norm.to(device)
-            self.lm_head = full.lm_head.to(device)
-            del full
+        embed_sd = {k.removeprefix("model.embed_tokens."): v for k, v in tensors.items() if k.startswith("model.embed_tokens.")}
+        norm_sd = {k.removeprefix("model.norm."): v for k, v in tensors.items() if k.startswith("model.norm.")}
+        head_sd = {k.removeprefix("lm_head."): v for k, v in tensors.items() if k.startswith("lm_head.")}
+
+        self.embed_tokens.load_state_dict(embed_sd, assign=True)
+        self.norm.load_state_dict(norm_sd, assign=True)
+        if head_sd:
+            self.lm_head.load_state_dict(head_sd, assign=True)
+        elif "weight" in embed_sd:
+            # Tied embeddings (SmolLM2, Qwen2.5, etc.)
+            self.lm_head.load_state_dict({"weight": embed_sd["weight"]}, assign=True)
+        del skeleton
 
         self.embed_tokens.eval()
         self.norm.eval()
@@ -900,49 +1005,40 @@ class HFLayerSlice:
             progress_cb=progress_cb,
             log_cb=log_cb,
         )
-        config = AutoConfig.from_pretrained(local_dir)
+        config = AutoConfig.from_pretrained(local_dir, trust_remote_code=False)
         self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)
 
-        if weight_map is not None:
-            with torch.device("meta"):
-                skeleton = AutoModelForCausalLM.from_config(config)
+        if weight_map is None:
+            raise ValueError("Refusing to load non-safetensors checkpoint (pickle execution is blocked)")
 
-            rotary_cls = type(skeleton.model.rotary_emb) if hasattr(skeleton.model, "rotary_emb") else None
-            if rotary_cls is not None:
-                try:
-                    self.rotary_emb = rotary_cls(config=config, device=device)
-                except TypeError:
-                    self.rotary_emb = rotary_cls(config=config).to(device)
-            else:
-                self.rotary_emb = None
+        with torch.device("meta"):
+            skeleton = AutoModelForCausalLM.from_config(config, trust_remote_code=False)
 
-            selected = nn.ModuleList(list(skeleton.model.layers)[layer_start:layer_end])
-            needed_keys: list[str] = []
-            for global_idx in range(layer_start, layer_end):
-                prefix = f"model.layers.{global_idx}."
-                needed_keys.extend([k for k in weight_map if k.startswith(prefix)])
-
-            tensors = _load_keys_from_safetensors(weight_map, needed_keys, device, self.param_dtype)
-            for local_idx, global_idx in enumerate(range(layer_start, layer_end)):
-                prefix = f"model.layers.{global_idx}."
-                layer_sd = {k.removeprefix(prefix): v for k, v in tensors.items() if k.startswith(prefix)}
-                selected[local_idx].load_state_dict(layer_sd, assign=True)
-                if hasattr(selected[local_idx], "self_attn") and hasattr(selected[local_idx].self_attn, "layer_idx"):
-                    selected[local_idx].self_attn.layer_idx = local_idx
-
-            self.layers = selected
-            del skeleton
+        rotary_cls = type(skeleton.model.rotary_emb) if hasattr(skeleton.model, "rotary_emb") else None
+        if rotary_cls is not None:
+            try:
+                self.rotary_emb = rotary_cls(config=config, device=device)
+            except TypeError:
+                self.rotary_emb = rotary_cls(config=config).to(device)
         else:
-            full = AutoModelForCausalLM.from_pretrained(local_dir, dtype=self.param_dtype)
-            full.eval()
-            self.rotary_emb = getattr(full.model, "rotary_emb", None)
-            if self.rotary_emb is not None:
-                self.rotary_emb = self.rotary_emb.to(device)
-            self.layers = nn.ModuleList(list(full.model.layers)[layer_start:layer_end]).to(device)
-            for idx, layer in enumerate(self.layers):
-                if hasattr(layer, "self_attn") and hasattr(layer.self_attn, "layer_idx"):
-                    layer.self_attn.layer_idx = idx
-            del full
+            self.rotary_emb = None
+
+        selected = nn.ModuleList(list(skeleton.model.layers)[layer_start:layer_end])
+        needed_keys: list[str] = []
+        for global_idx in range(layer_start, layer_end):
+            prefix = f"model.layers.{global_idx}."
+            needed_keys.extend([k for k in weight_map if k.startswith(prefix)])
+
+        tensors = _load_keys_from_safetensors(weight_map, needed_keys, device, self.param_dtype)
+        for local_idx, global_idx in enumerate(range(layer_start, layer_end)):
+            prefix = f"model.layers.{global_idx}."
+            layer_sd = {k.removeprefix(prefix): v for k, v in tensors.items() if k.startswith(prefix)}
+            selected[local_idx].load_state_dict(layer_sd, assign=True)
+            if hasattr(selected[local_idx], "self_attn") and hasattr(selected[local_idx].self_attn, "layer_idx"):
+                selected[local_idx].self_attn.layer_idx = local_idx
+
+        self.layers = selected
+        del skeleton
 
         self.layers.eval()
         self._caches: SessionCacheManager[Any] = SessionCacheManager(
@@ -962,6 +1058,8 @@ class HFLayerSlice:
     ) -> torch.Tensor:
         from transformers.cache_utils import DynamicCache
 
+        if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192 or start_pos < 0 or start_pos > 32768:
+            raise ValueError("Activation tensor dimensions or start_pos exceed allowed bounds")
         x = hidden.to(device=self.device, dtype=self.param_dtype)
         seq_len = x.size(1)
         cache = None if is_prefill else self._caches.get(session_id)

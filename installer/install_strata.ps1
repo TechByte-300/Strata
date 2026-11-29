@@ -10,12 +10,17 @@
 param(
     [string]$InstallDir = "$env:LOCALAPPDATA\Strata",
     [string]$SourceDir = (Split-Path -Parent $PSScriptRoot),
+    [ValidateSet("real", "demo")]
     [string]$Mode = "real",
     [switch]$NoDesktopShortcut,
     [switch]$SkipLaunch
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($InstallDir -match '["&|;%`\r\n]' -or $InstallDir.StartsWith('\\')) {
+    throw "Invalid InstallDir path (contains disallowed shell characters or UNC prefix): $InstallDir"
+}
 
 Write-Host ""
 Write-Host "=== Strata Desktop Installer ===" -ForegroundColor Cyan
@@ -133,7 +138,8 @@ if ($baseHome -and (Test-Path (Join-Path $baseHome "pythonw.exe"))) {
     $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     $brandCs = Join-Path $InstallDir "installer\StrataBrandTool.cs"
     if ((Test-Path $csc) -and (Test-Path $brandCs)) {
-        $brandExe = Join-Path $env:TEMP ("strata_brand_" + [Guid]::NewGuid().ToString("N") + ".exe")
+        # Build inside private install dir rather than shared %TEMP% to prevent TOCTOU/hijacking
+        $brandExe = Join-Path $venvScripts ("_strata_brand_" + [Guid]::NewGuid().ToString("N") + ".exe")
         try {
             $cscArgs = @("/nologo", "/platform:x64", "/target:exe", "/optimize+", "/out:$brandExe")
             if (Test-Path $iconPath) {

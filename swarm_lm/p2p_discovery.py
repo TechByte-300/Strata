@@ -36,12 +36,21 @@ STUN_ATTR_XOR_MAPPED_ADDRESS = 0x0020
 PUNCH_MAGIC = b"STRATA_PUNCH:"
 PONG_MAGIC = b"STRATA_PONG:"
 
+MAX_BENCODE_DEPTH = 16
+MAX_BENCODE_ITEMS = 512
+MAX_UDP_INBOX = 256
+MAX_DHT_PEERS = 128
+MAX_DHT_FRONTIER = 128
+_ROOM_KDF_SALT = b"strata-p2p-room:v2:salt"
+
 
 # ---------------------------------------------------------------------------
-# Minimal Bencode (BEP-03 / BEP-05) for Mainline DHT KRPC messages
+# Hardened Bencode (BEP-03 / BEP-05) for Mainline DHT KRPC messages
 # ---------------------------------------------------------------------------
 
 def bencode(obj: Any) -> bytes:
+    if isinstance(obj, bool):
+        raise TypeError("Booleans are not valid bencode values")
     if isinstance(obj, int):
         return f"i{obj}e".encode("ascii")
     if isinstance(obj, bytes):
@@ -60,49 +69,82 @@ def bencode(obj: Any) -> bytes:
     raise TypeError(f"Unsupported bencode type: {type(obj)}")
 
 
-def _bdecode_at(data: bytes, idx: int) -> tuple[Any, int]:
+def _bdecode_at(data: bytes, idx: int, depth: int = 0) -> tuple[Any, int]:
+    if depth > MAX_BENCODE_DEPTH:
+        raise ValueError("Bencode nesting depth exceeded")
+    if idx < 0 or idx >= len(data):
+        raise ValueError("Unexpected end of bencode data")
+
     ch = data[idx : idx + 1]
     if ch == b"i":
         end = data.index(b"e", idx + 1)
-        return int(data[idx + 1 : end]), end + 1
+        num_bytes = data[idx + 1 : end]
+        if not num_bytes or len(num_bytes) > 32:
+            raise ValueError("Invalid bencode integer")
+        return int(num_bytes), end + 1
     if ch == b"l":
         idx += 1
         out: list[Any] = []
-        while data[idx : idx + 1] != b"e":
-            val, idx = _bdecode_at(data, idx)
+        while idx < len(data) and data[idx : idx + 1] != b"e":
+            if len(out) >= MAX_BENCODE_ITEMS:
+                raise ValueError("Bencode list too large")
+            val, idx = _bdecode_at(data, idx, depth + 1)
             out.append(val)
+        if idx >= len(data) or data[idx : idx + 1] != b"e":
+            raise ValueError("Unterminated bencode list")
         return out, idx + 1
     if ch == b"d":
         idx += 1
         out_d: dict[bytes, Any] = {}
-        while data[idx : idx + 1] != b"e":
-            key, idx = _bdecode_at(data, idx)
-            val, idx = _bdecode_at(data, idx)
+        while idx < len(data) and data[idx : idx + 1] != b"e":
+            if len(out_d) >= MAX_BENCODE_ITEMS:
+                raise ValueError("Bencode dict too large")
+            key, idx = _bdecode_at(data, idx, depth + 1)
+            if not isinstance(key, bytes):
+                raise ValueError("Bencode dict key must be bytes")
+            val, idx = _bdecode_at(data, idx, depth + 1)
             out_d[key] = val
+        if idx >= len(data) or data[idx : idx + 1] != b"e":
+            raise ValueError("Unterminated bencode dict")
         return out_d, idx + 1
+
     colon = data.index(b":", idx)
-    length = int(data[idx:colon])
+    len_bytes = data[idx:colon]
+    if not len_bytes or not len_bytes.isdigit() or len(len_bytes) > 10:
+        raise ValueError("Invalid bencode byte string length")
+    length = int(len_bytes)
     start = colon + 1
-    return data[start : start + length], start + length
+    end = start + length
+    if length < 0 or end > len(data):
+        raise ValueError("Bencode byte string length out of bounds")
+    return data[start:end], end
 
 
 def bdecode(data: bytes) -> Any:
-    val, _ = _bdecode_at(data, 0)
+    if not isinstance(data, (bytes, bytearray)) or len(data) > 65_536:
+        raise ValueError("Invalid or oversized bencode packet")
+    val, _ = _bdecode_at(bytes(data), 0, 0)
     return val
 
 
 # ---------------------------------------------------------------------------
-# Room infohash & invite links
+# Room infohash & invite links (KDF-stretched to resist offline brute-force)
 # ---------------------------------------------------------------------------
 
 def room_infohash(room_secret: str) -> bytes:
-    """Derive a deterministic 20-byte BEP-05 DHT infohash from a room secret."""
-    return hashlib.sha1(f"strata-p2p-room:v1:{room_secret.strip()}".encode("utf-8")).digest()
+    """Derive a deterministic 20-byte BEP-05 DHT infohash using PBKDF2-HMAC-SHA256 stretching."""
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        room_secret.strip().encode("utf-8"),
+        _ROOM_KDF_SALT,
+        100_000,
+        dklen=20,
+    )
 
 
 def generate_p2p_room_invite(room_name: str, secret: str | None = None) -> dict[str, str]:
-    """Generate a zero-server invite ticket for DHT + Google STUN discovery."""
-    sec = secret.strip() if secret and secret.strip() else secrets.token_urlsafe(12)
+    """Generate a zero-server invite ticket for DHT + Google STUN discovery (192-bit default secret)."""
+    sec = secret.strip() if secret and secret.strip() else secrets.token_urlsafe(24)
     infohash_hex = room_infohash(sec).hex()
     slug = "".join(c if c.isalnum() or c in "-_" else "-" for c in room_name.strip()) or "room"
     return {
@@ -115,8 +157,8 @@ def generate_p2p_room_invite(room_name: str, secret: str | None = None) -> dict[
 
 def parse_compact_peers(values: list[bytes]) -> list[tuple[str, int]]:
     peers: list[tuple[str, int]] = []
-    for raw in values:
-        if len(raw) == 6:
+    for raw in values[:MAX_DHT_PEERS]:
+        if isinstance(raw, bytes) and len(raw) == 6:
             ip = socket.inet_ntoa(raw[:4])
             port = struct.unpack("!H", raw[4:6])[0]
             if port > 0:
@@ -130,7 +172,8 @@ def pack_compact_peer(ip: str, port: int) -> bytes:
 
 def parse_compact_nodes(raw: bytes) -> list[tuple[bytes, str, int]]:
     nodes: list[tuple[bytes, str, int]] = []
-    for i in range(0, len(raw) - (len(raw) % 26), 26):
+    limit = min(len(raw) - (len(raw) % 26), MAX_DHT_FRONTIER * 26)
+    for i in range(0, limit, 26):
         chunk = raw[i : i + 26]
         nid = chunk[:20]
         ip = socket.inet_ntoa(chunk[20:24])
@@ -163,6 +206,8 @@ def parse_stun_binding_response(packet: bytes, expected_tx_id: bytes) -> tuple[s
     while offset + 4 <= end:
         attr_type, attr_len = struct.unpack("!HH", packet[offset : offset + 4])
         offset += 4
+        if offset + attr_len > end:
+            break
         attr_val = packet[offset : offset + attr_len]
         offset += (attr_len + 3) & ~3  # 4-byte padding
 
@@ -193,20 +238,30 @@ class StunResult:
 
 
 class _UDPMuxProtocol(asyncio.DatagramProtocol):
-    """Lightweight UDP protocol dispatching STUN, DHT KRPC, and Hole-Punch packets on one socket."""
+    """Bounded UDP protocol dispatching STUN, DHT KRPC, and authenticated Hole-Punch probes."""
 
-    def __init__(self) -> None:
+    def __init__(self, expected_punch_tag: bytes | None = None) -> None:
         self.transport: asyncio.DatagramTransport | None = None
-        self.inbox: asyncio.Queue[tuple[bytes, tuple[str, int]]] = asyncio.Queue()
+        self.expected_punch_tag = expected_punch_tag
+        self.inbox: asyncio.Queue[tuple[bytes, tuple[str, int]]] = asyncio.Queue(maxsize=MAX_UDP_INBOX)
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self.transport = transport  # type: ignore[assignment]
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        # Auto-reply to incoming hole-punch probes
-        if data.startswith(PUNCH_MAGIC) and self.transport is not None:
-            self.transport.sendto(PONG_MAGIC + data[len(PUNCH_MAGIC) :], addr)
-        self.inbox.put_nowait((data, addr))
+        # Never reflect arbitrary payloads (prevents UDP amplification/reflection).
+        # Only reply to exact expected 8-byte room punch probes when explicitly listening for one.
+        if (
+            self.expected_punch_tag is not None
+            and self.transport is not None
+            and data == PUNCH_MAGIC + self.expected_punch_tag
+        ):
+            self.transport.sendto(PONG_MAGIC + self.expected_punch_tag, addr)
+        try:
+            self.inbox.put_nowait((data, addr))
+        except asyncio.QueueFull:
+            # Drop excess packets to prevent memory exhaustion under UDP flood
+            pass
 
 
 async def discover_public_endpoint(
@@ -241,7 +296,9 @@ async def discover_public_endpoint(
                 deadline = time.perf_counter() + timeout_sec
                 while time.perf_counter() < deadline:
                     rem = max(0.05, deadline - time.perf_counter())
-                    data, _addr = await asyncio.wait_for(protocol.inbox.get(), timeout=rem)
+                    data, sender = await asyncio.wait_for(protocol.inbox.get(), timeout=rem)
+                    if sender != target_addr:
+                        continue
                     parsed = parse_stun_binding_response(data, tx_id)
                     if parsed is not None:
                         rtt = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -276,7 +333,7 @@ class DHTDiscoveryResult:
 
 
 class DHTDiscovery:
-    """Minimal BEP-05 Mainline DHT client for serverless room peer discovery."""
+    """Hardened BEP-05 Mainline DHT client with transaction ID & sender verification."""
 
     def __init__(
         self,
@@ -324,9 +381,12 @@ class DHTDiscovery:
                 batch = [addr for addr in frontier if addr not in queried][:8]
                 if not batch:
                     break
+                # Track exact (tx_id, target_addr) pairs to block off-path spoofed responses
+                pending_tx: dict[bytes, tuple[str, int]] = {}
                 for addr in batch:
                     queried.add(addr)
-                    tx = os.urandom(2)
+                    tx = os.urandom(4)
+                    pending_tx[tx] = addr
                     msg = bencode(
                         {
                             b"t": tx,
@@ -351,24 +411,30 @@ class DHTDiscovery:
                         continue
                     if not isinstance(resp, dict) or resp.get(b"y") != b"r":
                         continue
+                    resp_tx = resp.get(b"t")
+                    if not isinstance(resp_tx, bytes) or pending_tx.get(resp_tx) != sender:
+                        continue
+                    pending_tx.pop(resp_tx, None)
+
                     r = resp.get(b"r", {})
                     if not isinstance(r, dict):
                         continue
 
                     if b"values" in r and isinstance(r[b"values"], list):
                         for p in parse_compact_peers(r[b"values"]):
-                            discovered_peers.add(p)
+                            if len(discovered_peers) < MAX_DHT_PEERS:
+                                discovered_peers.add(p)
 
                     if b"nodes" in r and isinstance(r[b"nodes"], bytes):
                         for _nid, nip, nport in parse_compact_nodes(r[b"nodes"]):
-                            if (nip, nport) not in queried:
+                            if (nip, nport) not in queried and len(next_nodes) < MAX_DHT_FRONTIER:
                                 next_nodes.append((nip, nport))
 
                     token = r.get(b"token")
-                    if isinstance(token, bytes) and announce_port > 0:
+                    if isinstance(token, bytes) and 0 < len(token) <= 64 and 1 <= announce_port <= 65535:
                         ann = bencode(
                             {
-                                b"t": os.urandom(2),
+                                b"t": os.urandom(4),
                                 b"y": b"q",
                                 b"q": b"announce_peer",
                                 b"a": {
@@ -402,20 +468,22 @@ async def punch_udp_hole(
     attempts: int = 4,
     timeout_sec: float = 1.5,
 ) -> bool:
-    """Attempt direct UDP hole punching to a discovered peer."""
+    """Attempt direct UDP hole punching to a discovered peer (verifies peer address and room tag)."""
     loop = asyncio.get_running_loop()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("0.0.0.0", local_port))
     sock.setblocking(False)
-    transport, protocol = await loop.create_datagram_endpoint(lambda: _UDPMuxProtocol(), sock=sock)
     tag = room_infohash(room_secret)[:8]
+    transport, protocol = await loop.create_datagram_endpoint(
+        lambda: _UDPMuxProtocol(expected_punch_tag=tag), sock=sock
+    )
 
     try:
         for _ in range(attempts):
             transport.sendto(PUNCH_MAGIC + tag, peer_addr)
             try:
-                data, _addr = await asyncio.wait_for(protocol.inbox.get(), timeout=timeout_sec / attempts)
-                if data == PONG_MAGIC + tag or data == PUNCH_MAGIC + tag:
+                data, sender = await asyncio.wait_for(protocol.inbox.get(), timeout=timeout_sec / attempts)
+                if sender == peer_addr and (data == PONG_MAGIC + tag or data == PUNCH_MAGIC + tag):
                     return True
             except asyncio.TimeoutError:
                 continue

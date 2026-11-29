@@ -179,12 +179,50 @@
   const edgesSvg = document.getElementById("wf-edges-svg");
   if (!viewport || !stage || !nodesLayer || !edgesSvg) return;
 
+  const VALID_STATUS_CLS = new Set(["", "running", "done", "error"]);
+  const SAFE_B64_RE = /^[A-Za-z0-9+/=]+$/;
+
+  function sanitizeWorkflowGraph(raw) {
+    if (!raw || !Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) {
+      throw new Error("Invalid workflow JSON");
+    }
+    const cleanNodes = [];
+    const seenIds = new Set();
+    for (const n of raw.nodes.slice(0, 128)) {
+      if (!n || typeof n !== "object") continue;
+      const type = String(n.type || "");
+      if (!Object.prototype.hasOwnProperty.call(NODE_SPECS, type)) continue;
+      const id = String(n.id || `n-${cleanNodes.length + 1}`).slice(0, 64);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const x = Number.isFinite(Number(n.x)) ? Math.round(Number(n.x)) : 80;
+      const y = Number.isFinite(Number(n.y)) ? Math.round(Number(n.y)) : 80;
+      const data = n.data && typeof n.data === "object" && !Array.isArray(n.data) ? n.data : {};
+      cleanNodes.push({ id, type, x, y, data });
+    }
+    const cleanEdges = [];
+    for (const e of raw.edges.slice(0, 256)) {
+      if (!e || typeof e !== "object") continue;
+      const from_node = String(e.from_node || "");
+      const to_node = String(e.to_node || "");
+      if (!seenIds.has(from_node) || !seenIds.has(to_node) || from_node === to_node) continue;
+      cleanEdges.push({
+        id: String(e.id || `e-${cleanEdges.length + 1}`).slice(0, 64),
+        from_node,
+        from_port: String(e.from_port || "").slice(0, 48),
+        to_node,
+        to_port: String(e.to_port || "").slice(0, 48),
+      });
+    }
+    return { nodes: cleanNodes, edges: cleanEdges };
+  }
+
   function loadWorkflowState() {
     try {
       const raw = localStorage.getItem(WF_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed.nodes) && Array.isArray(parsed.edges) && parsed.nodes.length > 0) {
+        const parsed = sanitizeWorkflowGraph(JSON.parse(raw));
+        if (parsed.nodes.length > 0) {
           return parsed;
         }
       }
@@ -279,11 +317,11 @@
       case "llm_sampler":
         return `
           <div class="wf-grid-2">
-            <label class="wf-field"><span>Max tokens</span><input type="number" data-wf-field="max_tokens" value="${d.max_tokens ?? 256}" min="16" max="2048" /></label>
-            <label class="wf-field"><span>Temp</span><input type="number" step="0.1" data-wf-field="temperature" value="${d.temperature ?? 0.7}" min="0" max="2" /></label>
+            <label class="wf-field"><span>Max tokens</span><input type="number" data-wf-field="max_tokens" value="${Number(d.max_tokens ?? 256) || 256}" min="16" max="2048" /></label>
+            <label class="wf-field"><span>Temp</span><input type="number" step="0.1" data-wf-field="temperature" value="${Number(d.temperature ?? 0.7) || 0}" min="0" max="2" /></label>
           </div>
           <div class="wf-grid-2">
-            <label class="wf-field"><span>Rep.Pen</span><input type="number" step="0.05" data-wf-field="repetition_penalty" value="${d.repetition_penalty ?? 1.15}" min="1" max="2" /></label>
+            <label class="wf-field"><span>Rep.Pen</span><input type="number" step="0.05" data-wf-field="repetition_penalty" value="${Number(d.repetition_penalty ?? 1.15) || 1}" min="1" max="2" /></label>
             <label class="wf-field"><span>Dtype</span><select data-wf-field="dtype">
               <option value="float16" ${(d.dtype || "float16") === "float16" ? "selected" : ""}>FP16</option>
               <option value="float32" ${d.dtype === "float32" ? "selected" : ""}>FP32</option>
@@ -306,16 +344,16 @@
       case "image_ksampler":
         return `
           <div class="wf-grid-2">
-            <label class="wf-field"><span>Steps</span><input type="number" data-wf-field="steps" value="${d.steps ?? 4}" min="1" max="60" /></label>
-            <label class="wf-field"><span>CFG</span><input type="number" step="0.5" data-wf-field="cfg" value="${d.cfg ?? 1.5}" min="0" max="20" /></label>
+            <label class="wf-field"><span>Steps</span><input type="number" data-wf-field="steps" value="${Number(d.steps ?? 4) || 4}" min="1" max="60" /></label>
+            <label class="wf-field"><span>CFG</span><input type="number" step="0.5" data-wf-field="cfg" value="${Number(d.cfg ?? 1.5) || 1.5}" min="0" max="20" /></label>
           </div>
           <div class="wf-grid-2">
-            <label class="wf-field"><span>Width</span><input type="number" step="64" data-wf-field="width" value="${d.width ?? 512}" min="256" max="1024" /></label>
-            <label class="wf-field"><span>Height</span><input type="number" step="64" data-wf-field="height" value="${d.height ?? 512}" min="256" max="1024" /></label>
+            <label class="wf-field"><span>Width</span><input type="number" step="64" data-wf-field="width" value="${Number(d.width ?? 512) || 512}" min="256" max="1024" /></label>
+            <label class="wf-field"><span>Height</span><input type="number" step="64" data-wf-field="height" value="${Number(d.height ?? 512) || 512}" min="256" max="1024" /></label>
           </div>
-          <label class="wf-field"><span>Seed (-1 = random)</span><input type="number" data-wf-field="seed" value="${d.seed ?? -1}" /></label>`;
+          <label class="wf-field"><span>Seed (-1 = random)</span><input type="number" data-wf-field="seed" value="${Number(d.seed ?? -1)}" /></label>`;
       case "image_preview":
-        if (rt.image_b64) {
+        if (typeof rt.image_b64 === "string" && SAFE_B64_RE.test(rt.image_b64)) {
           return `
             <img class="wf-img-preview" src="data:image/png;base64,${rt.image_b64}" alt="Generated output" />
             <a class="btn secondary xs" download="strata-output.png" href="data:image/png;base64,${rt.image_b64}">Download PNG</a>`;
@@ -329,9 +367,12 @@
   function renderNodes() {
     nodesLayer.innerHTML = wf.nodes
       .map((node) => {
-        const spec = NODE_SPECS[node.type] || { title: node.type, color: "#E05A3A", inputs: [], outputs: [] };
+        const spec = NODE_SPECS[node.type] || { title: String(node.type || "Node"), color: "#E05A3A", inputs: [], outputs: [] };
         const rt = nodeRuntimeState[node.id] || {};
-        const statusCls = rt.status || "";
+        const statusCls = VALID_STATUS_CLS.has(rt.status || "") ? (rt.status || "") : "";
+        const safeX = Number.isFinite(Number(node.x)) ? Math.round(Number(node.x)) : 0;
+        const safeY = Number.isFinite(Number(node.y)) ? Math.round(Number(node.y)) : 0;
+        const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(spec.color || "") ? spec.color : "#E05A3A";
 
         const inHtml = (spec.inputs || [])
           .map(
@@ -354,10 +395,10 @@
           .join("");
 
         return `
-          <div class="wf-node ${statusCls}" data-wf-node="${escapeHtml(node.id)}" style="left:${node.x}px;top:${node.y}px;">
+          <div class="wf-node ${statusCls}" data-wf-node="${escapeHtml(node.id)}" style="left:${safeX}px;top:${safeY}px;">
             <div class="wf-node-head" data-drag-node="${escapeHtml(node.id)}">
               <div class="wf-node-title-wrap">
-                <span class="wf-node-dot" style="background:${spec.color}"></span>
+                <span class="wf-node-dot" style="background:${safeColor}"></span>
                 <span class="wf-node-title truncate">${escapeHtml(spec.title)}</span>
               </div>
               <button type="button" class="wf-node-del" data-del-node="${escapeHtml(node.id)}" title="Delete node">×</button>
@@ -620,9 +661,9 @@
     const f = e.target.files?.[0];
     if (!f) return;
     try {
-      const parsed = JSON.parse(await f.text());
-      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
-        throw new Error("Invalid workflow JSON");
+      const parsed = sanitizeWorkflowGraph(JSON.parse(await f.text()));
+      if (!parsed.nodes.length) {
+        throw new Error("Workflow JSON contains no valid nodes");
       }
       wf = parsed;
       nodeRuntimeState = {};

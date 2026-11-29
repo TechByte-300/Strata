@@ -1,4 +1,4 @@
-"""GitHub-backed Skills Library for Strata (discover, inspect, install, update, and manage SKILL.md packs)."""
+"""GitHub-backed Skills Library for Strata (SSRF-safe, traversal-safe, size-bounded SKILL.md packs)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,11 @@ import httpx
 
 GITHUB_API = "https://api.github.com"
 RAW_GITHUB = "https://raw.githubusercontent.com"
+MAX_SKILL_BYTES = 256 * 1024  # 256 KB max per SKILL.md
+
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+_SKILL_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,96}$")
 
 # Curated open-source GitHub repositories containing real SKILL.md developer/agent skills
 CURATED_REPOS: list[dict[str, Any]] = [
@@ -72,6 +77,17 @@ def get_skills_dir(skills_dir: str | Path | None = None) -> Path:
     return (Path.home() / ".strata" / "skills").resolve()
 
 
+def _resolve_skill_dir(root: Path, skill_id: str) -> Path:
+    """Strictly resolve a skill directory inside `root`, blocking any path traversal."""
+    sid = str(skill_id or "").strip()
+    if not sid or sid in (".", "..") or ".." in sid or not _SKILL_ID_RE.match(sid):
+        raise ValueError(f"Invalid skill_id: {skill_id!r}")
+    target = (root / sid).resolve()
+    if root not in target.parents:
+        raise ValueError(f"Skill path escapes skills directory: {skill_id!r}")
+    return target
+
+
 def _github_headers() -> dict[str, str]:
     headers = {
         "Accept": "application/vnd.github+json",
@@ -85,6 +101,7 @@ def _github_headers() -> dict[str, str]:
 
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", value.strip().lower()).strip("-._")
+    slug = slug.replace("..", "-")
     return slug[:72] or f"skill-{int(time.time())}"
 
 
@@ -155,7 +172,11 @@ def parse_github_target(source: str) -> dict[str, Any]:
         if len(parts) < 2:
             raise ValueError("Expected 'owner/repo' or full GitHub URL")
         owner, repo = parts[0], parts[1].removesuffix(".git")
+        if not _REPO_RE.match(f"{owner}/{repo}"):
+            raise ValueError("Invalid GitHub owner/repo identifier")
         subpath = "/".join(parts[2:]) if len(parts) > 2 else ""
+        if ".." in subpath.split("/"):
+            raise ValueError("Path traversal is not allowed in skill subpath")
         return {
             "kind": "file" if subpath.lower().endswith(".md") else "repo",
             "owner": owner,
@@ -166,13 +187,19 @@ def parse_github_target(source: str) -> dict[str, Any]:
         }
 
     parsed = urlparse(src)
+    if parsed.scheme != "https":
+        raise ValueError("Only https:// GitHub URLs are supported")
     host = (parsed.hostname or "").lower()
     parts = [p for p in parsed.path.strip("/").split("/") if p]
+    if any(p == ".." for p in parts):
+        raise ValueError("Path traversal is not allowed in GitHub URL")
 
     if host == "raw.githubusercontent.com":
         if len(parts) < 4:
             raise ValueError("Invalid raw.githubusercontent.com URL")
         owner, repo, branch = parts[0], parts[1], parts[2]
+        if not _REPO_RE.match(f"{owner}/{repo}") or not _BRANCH_RE.match(branch):
+            raise ValueError("Invalid raw.githubusercontent.com repository or branch")
         subpath = "/".join(parts[3:])
         return {
             "kind": "file",
@@ -180,7 +207,7 @@ def parse_github_target(source: str) -> dict[str, Any]:
             "repo": repo,
             "branch": branch,
             "subpath": subpath,
-            "raw_url": src,
+            "raw_url": f"{RAW_GITHUB}/{owner}/{repo}/{branch}/{subpath}",
         }
 
     if host not in ("github.com", "www.github.com"):
@@ -191,12 +218,16 @@ def parse_github_target(source: str) -> dict[str, Any]:
 
     owner = parts[0]
     repo = parts[1].removesuffix(".git")
+    if not _REPO_RE.match(f"{owner}/{repo}"):
+        raise ValueError("Invalid GitHub owner/repo identifier")
     branch: str | None = None
     subpath = ""
     kind = "repo"
 
     if len(parts) >= 4 and parts[2] in ("blob", "tree"):
         branch = parts[3]
+        if not _BRANCH_RE.match(branch):
+            raise ValueError("Invalid GitHub branch name")
         subpath = "/".join(parts[4:])
         if parts[2] == "blob" or subpath.lower().endswith(".md"):
             kind = "file"
@@ -269,7 +300,7 @@ def _save_skill_files(
     raw_content: str,
     meta: dict[str, Any],
 ) -> dict[str, Any]:
-    target_dir = skills_dir / skill_id
+    target_dir = _resolve_skill_dir(skills_dir, skill_id)
     target_dir.mkdir(parents=True, exist_ok=True)
     (target_dir / "SKILL.md").write_text(raw_content, encoding="utf-8")
     (target_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -297,6 +328,8 @@ def create_local_skill(
     clean_body = content.strip()
     if not clean_name or not clean_body:
         raise ValueError("Skill name and markdown content are required")
+    if len(clean_body.encode("utf-8")) > MAX_SKILL_BYTES:
+        raise ValueError(f"Skill content exceeds {MAX_SKILL_BYTES // 1024} KB limit")
 
     skill_id = _slugify(clean_name)
     if (root / skill_id).exists():
@@ -340,7 +373,10 @@ def toggle_installed_skill(
     skills_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     root = get_skills_dir(skills_dir)
-    entry = root / skill_id
+    try:
+        entry = _resolve_skill_dir(root, skill_id)
+    except ValueError as exc:
+        raise FileNotFoundError(f"Skill not found: {skill_id}") from exc
     meta_path = entry / "meta.json"
     skill_md = entry / "SKILL.md"
     if not skill_md.exists():
@@ -368,8 +404,11 @@ def toggle_installed_skill(
 
 def delete_installed_skill(skill_id: str, skills_dir: str | Path | None = None) -> bool:
     root = get_skills_dir(skills_dir)
-    target = (root / skill_id).resolve()
-    if root not in target.parents or not target.exists():
+    try:
+        target = _resolve_skill_dir(root, skill_id)
+    except ValueError:
+        return False
+    if not target.exists():
         return False
     shutil.rmtree(target, ignore_errors=True)
     return True
@@ -396,7 +435,7 @@ async def search_github_skills(
     github_results: list[dict[str, Any]] = []
     github_error: str | None = None
     own_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=12.0, follow_redirects=True)
+    client = http_client or httpx.AsyncClient(timeout=12.0, follow_redirects=False)
 
     try:
         if q:
@@ -413,7 +452,7 @@ async def search_github_skills(
             seen = {c["repo"].lower() for c in curated_matches}
             for repo in payload.get("items", []):
                 full_name = repo.get("full_name") or ""
-                if not full_name:
+                if not full_name or not _REPO_RE.match(full_name):
                     continue
                 if full_name.lower() in seen:
                     for c in curated_matches:
@@ -430,7 +469,7 @@ async def search_github_skills(
                         "tags": (repo.get("topics") or [])[:5],
                         "stars": repo.get("stargazers_count", 0),
                         "default_branch": repo.get("default_branch") or "main",
-                        "url": repo.get("html_url") or f"https://github.com/{full_name}",
+                        "url": f"https://github.com/{full_name}",
                         "curated": False,
                     }
                 )
@@ -463,7 +502,7 @@ async def inspect_github_source(
     full_repo = f"{owner}/{repo}"
 
     own_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
+    client = http_client or httpx.AsyncClient(timeout=15.0, follow_redirects=False)
 
     try:
         repo_meta: dict[str, Any] = {
@@ -485,9 +524,11 @@ async def inspect_github_source(
                     repo_meta["default_branch"] = branch
                 else:
                     branch = "main"
-            raw_url = target["raw_url"] or f"{RAW_GITHUB}/{full_repo}/{branch}/{subpath}"
+            raw_url = f"{RAW_GITHUB}/{full_repo}/{branch}/{subpath}"
             r_file = await client.get(raw_url, headers={"User-Agent": "Strata-Desktop/1.0"})
             r_file.raise_for_status()
+            if len(r_file.content) > MAX_SKILL_BYTES:
+                raise ValueError(f"Skill file exceeds {MAX_SKILL_BYTES // 1024} KB limit")
             parsed = parse_skill_markdown(r_file.text, fallback_name=Path(subpath).parent.name or repo)
             return {
                 "repo": repo_meta,
@@ -530,6 +571,8 @@ async def inspect_github_source(
             if node.get("type") != "blob":
                 continue
             p = str(node.get("path") or "")
+            if ".." in p.split("/"):
+                continue
             if subpath and not (p == subpath or p.startswith(subpath + "/")):
                 continue
             fname = Path(p).name.lower()
@@ -546,7 +589,6 @@ async def inspect_github_source(
 
         chosen = skill_paths if skill_paths else fallback_md[:40]
         if not chosen:
-            # Final fallback: check if README.md exists so user gets a clear message
             raise ValueError(
                 f"No SKILL.md files found in {full_repo}" + (f"/{subpath}" if subpath else "")
             )
@@ -584,19 +626,38 @@ async def install_github_skill(
     skills_dir: str | Path | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Download a SKILL.md file from GitHub and install it locally into ~/.strata/skills/."""
+    """Download a SKILL.md file strictly from raw.githubusercontent.com (SSRF-proof & size-bounded)."""
     root = get_skills_dir(skills_dir)
     root.mkdir(parents=True, exist_ok=True)
 
     clean_repo = source_repo.strip().strip("/")
+    clean_branch = branch.strip().strip("/") or "main"
     clean_path = source_path.strip().lstrip("/")
-    url = raw_url or f"{RAW_GITHUB}/{clean_repo}/{branch}/{clean_path}"
+
+    if not _REPO_RE.match(clean_repo):
+        raise ValueError("Invalid GitHub repository format (expected 'owner/repo')")
+    if not _BRANCH_RE.match(clean_branch) or ".." in clean_branch.split("/"):
+        raise ValueError("Invalid GitHub branch name")
+    if not clean_path or ".." in clean_path.split("/") or not clean_path.lower().endswith(".md"):
+        raise ValueError("Invalid skill markdown path")
+
+    canonical_url = f"{RAW_GITHUB}/{clean_repo}/{clean_branch}/{clean_path}"
+    if raw_url is not None and raw_url.strip():
+        parsed = urlparse(raw_url.strip())
+        if (
+            parsed.scheme != "https"
+            or (parsed.hostname or "").lower() != "raw.githubusercontent.com"
+            or parsed.path.lstrip("/") != f"{clean_repo}/{clean_branch}/{clean_path}"
+        ):
+            raise ValueError("Untrusted raw_url — only canonical raw.githubusercontent.com URLs are permitted")
 
     own_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
+    client = http_client or httpx.AsyncClient(timeout=15.0, follow_redirects=False)
     try:
-        resp = await client.get(url, headers={"User-Agent": "Strata-Desktop/1.0"})
+        resp = await client.get(canonical_url, headers={"User-Agent": "Strata-Desktop/1.0"})
         resp.raise_for_status()
+        if len(resp.content) > MAX_SKILL_BYTES:
+            raise ValueError(f"Skill file exceeds maximum allowed size ({MAX_SKILL_BYTES // 1024} KB)")
         raw_content = resp.text
     finally:
         if own_client:
@@ -608,7 +669,7 @@ async def install_github_skill(
 
     skill_id = _slugify(f"{clean_repo.replace('/', '-')}-{fallback or parsed['name']}")
     now = time.time()
-    existing_meta_path = root / skill_id / "meta.json"
+    existing_meta_path = _resolve_skill_dir(root, skill_id) / "meta.json"
     installed_at = now
     enabled = True
     if existing_meta_path.exists():
@@ -627,9 +688,9 @@ async def install_github_skill(
         "enabled": enabled,
         "source_repo": clean_repo,
         "source_path": clean_path,
-        "source_url": f"https://github.com/{clean_repo}/blob/{branch}/{clean_path}",
-        "raw_url": url,
-        "branch": branch,
+        "source_url": f"https://github.com/{clean_repo}/blob/{clean_branch}/{clean_path}",
+        "raw_url": canonical_url,
+        "branch": clean_branch,
         "stars": stars,
         "installed_at": installed_at,
         "updated_at": now,
@@ -644,7 +705,11 @@ async def update_installed_skill(
 ) -> dict[str, Any]:
     """Pull the latest SKILL.md from GitHub for an installed skill."""
     root = get_skills_dir(skills_dir)
-    meta_path = root / skill_id / "meta.json"
+    try:
+        target = _resolve_skill_dir(root, skill_id)
+    except ValueError as exc:
+        raise FileNotFoundError(f"Skill not found: {skill_id}") from exc
+    meta_path = target / "meta.json"
     if not meta_path.exists():
         raise FileNotFoundError(f"Skill not found: {skill_id}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))

@@ -13,8 +13,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Strata Contributors")]
 [assembly: AssemblyProduct("Strata Desktop")]
 [assembly: AssemblyCopyright("Copyright (c) Strata Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.0.10.0")]
-[assembly: AssemblyFileVersion("1.0.10.0")]
+[assembly: AssemblyVersion("1.0.13.0")]
+[assembly: AssemblyFileVersion("1.0.13.0")]
 
 namespace StrataInstaller
 {
@@ -45,7 +45,7 @@ namespace StrataInstaller
 
         public InstallerForm()
         {
-            Text = "Strata 1.0.4 Setup";
+            Text = "Strata 1.0.13 Setup";
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
             ClientSize = new Size(560, 540);
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -104,7 +104,7 @@ namespace StrataInstaller
 
             var subtitle = new Label
             {
-                Text = "P2P Distributed LLM Swarm & Dev Studio (v1.0.4)",
+                Text = "P2P Distributed LLM Swarm & Dev Studio (v1.0.13)",
                 Font = new Font("Segoe UI", 9f),
                 Location = new Point(90, 48),
                 AutoSize = true,
@@ -380,8 +380,15 @@ namespace StrataInstaller
 
         private void RunInstallation(string targetDir, bool desktopShortcut, bool launchAfter)
         {
+            if (targetDir.IndexOfAny(new[] { '"', '&', '|', ';', '`', '\r', '\n' }) >= 0)
+                throw new ArgumentException("Installation path contains invalid shell characters.");
+            string fullTargetDir = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (fullTargetDir.StartsWith(@"\\", StringComparison.Ordinal))
+                throw new ArgumentException("Network UNC installation paths are not supported.");
+
             SetStatus("Extracting Strata files...", 15);
-            Directory.CreateDirectory(targetDir);
+            Directory.CreateDirectory(fullTargetDir);
+            string targetPrefix = fullTargetDir + Path.DirectorySeparatorChar;
 
             var asm = Assembly.GetExecutingAssembly();
             using (var resStream = asm.GetManifestResourceStream("strata_payload.zip"))
@@ -394,17 +401,20 @@ namespace StrataInstaller
                     foreach (var entry in archive.Entries)
                     {
                         if (string.IsNullOrEmpty(entry.Name)) continue;
-                        string destPath = Path.Combine(targetDir, entry.FullName.Replace('/', Path.DirectorySeparatorChar));
+                        string destPath = Path.GetFullPath(Path.Combine(fullTargetDir, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
+                        // Zip Slip protection: ensure extracted file remains strictly inside targetDir
+                        if (!destPath.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("Blocked unsafe archive entry (Zip Slip): " + entry.FullName);
                         string dir = Path.GetDirectoryName(destPath);
                         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                         entry.ExtractToFile(destPath, true);
                     }
                 }
             }
-            AppendLog("Extracted payload to " + targetDir);
+            AppendLog("Extracted payload to " + fullTargetDir);
             SetStatus("Setting up Python environment and shortcuts...", 45);
 
-            string psScript = Path.Combine(targetDir, "installer", "install_strata.ps1");
+            string psScript = Path.Combine(fullTargetDir, "installer", "install_strata.ps1");
             string deskFlag = desktopShortcut ? "" : "-NoDesktopShortcut";
             string skipFlag = launchAfter ? "" : "-SkipLaunch";
 
@@ -413,7 +423,7 @@ namespace StrataInstaller
                 FileName = "powershell.exe",
                 Arguments = string.Format(
                     "-NoProfile -ExecutionPolicy Bypass -File \"{0}\" -InstallDir \"{1}\" -SourceDir \"{1}\" {2} {3}",
-                    psScript, targetDir, deskFlag, skipFlag
+                    psScript, fullTargetDir, deskFlag, skipFlag
                 ),
                 UseShellExecute = false,
                 RedirectStandardOutput = true,

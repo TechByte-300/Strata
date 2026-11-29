@@ -204,9 +204,9 @@
       return hold(`<code>${esc(inner)}</code>`);
     });
 
-    // 2. Images: ![alt](url)
+    // 2. Images: ![alt](url) — disallow SVG data URIs and /api/ auto-requests
     s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
-      const safe = /^(https?:|data:image\/|\/api\/|\/static\/)/i.test(url) ? url : null;
+      const safe = /^(https?:\/\/|data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,|\/static\/)/i.test(url) ? url : null;
       if (!safe) return hold(esc(alt || url));
       return hold(
         `<img src="${esc(safe)}" alt="${esc(alt)}" class="md-inline-img" loading="lazy" data-preview-img-src="${esc(safe)}" data-preview-img-name="${esc(alt || "image")}" />`

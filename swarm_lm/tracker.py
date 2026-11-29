@@ -1,15 +1,21 @@
-"""Lightweight SwarmLM v1.0 Tracker: seed registry, shortest-chain routing, SQLite quota persistence, auto-slicing, and Spot-Check bans."""
+"""Lightweight SwarmLM v1.0 Tracker: Ed25519 seed identity, constant-time auth, WAL SQLite persistence, and hardened Spot-Check."""
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
+import os
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 
+from swarm_lm.crypto import verify_obj_signature
 from swarm_lm.protocol import (
     ChainRequest,
     ChainResponse,
@@ -22,6 +28,25 @@ from swarm_lm.protocol import (
     SegmentPlan,
     SpotCheckReport,
 )
+
+MAX_SIGNATURE_SKEW_SEC = 300.0
+
+
+def _validate_seed_url(raw_url: str) -> str:
+    url = raw_url.strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(status_code=422, detail="Seed URL must use http:// or https://")
+    if not parsed.hostname or parsed.username or parsed.password:
+        raise HTTPException(status_code=422, detail="Invalid seed URL host or credentials")
+    host = parsed.hostname.lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise HTTPException(status_code=422, detail="Disallowed seed IP range")
+    except ValueError:
+        pass
+    return url
 
 
 @dataclass
@@ -43,34 +68,46 @@ class SeedRecord:
     last_credit_update: float = field(default_factory=time.time)
     strikes: int = 0
     banned: bool = False
+    sign_pub_b64: str | None = None
 
 
 class TrackerDB:
-    """Lightweight SQLite persistence for node quotas, tokens, strikes, and bans."""
+    """Thread-safe WAL SQLite persistence for node quotas, Ed25519 keys, tokens, strikes, and bans."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
+        self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS seed_ledger (
-                node_id TEXT PRIMARY KEY,
-                tokens_processed INTEGER NOT NULL DEFAULT 0,
-                credits REAL NOT NULL DEFAULT 0.0,
-                last_credit_update REAL NOT NULL,
-                strikes INTEGER NOT NULL DEFAULT 0,
-                banned INTEGER NOT NULL DEFAULT 0
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS seed_ledger (
+                    node_id TEXT PRIMARY KEY,
+                    tokens_processed INTEGER NOT NULL DEFAULT 0,
+                    credits REAL NOT NULL DEFAULT 0.0,
+                    last_credit_update REAL NOT NULL,
+                    strikes INTEGER NOT NULL DEFAULT 0,
+                    banned INTEGER NOT NULL DEFAULT 0,
+                    sign_pub_b64 TEXT
+                )
+                """
             )
-            """
-        )
-        self._conn.commit()
+            # Migrate existing DBs that lack sign_pub_b64
+            cols = {row[1] for row in self._conn.execute("PRAGMA table_info(seed_ledger)").fetchall()}
+            if "sign_pub_b64" not in cols:
+                self._conn.execute("ALTER TABLE seed_ledger ADD COLUMN sign_pub_b64 TEXT")
+            self._conn.commit()
 
     def load_node(self, node_id: str) -> dict[str, Any] | None:
-        cur = self._conn.execute(
-            "SELECT tokens_processed, credits, last_credit_update, strikes, banned FROM seed_ledger WHERE node_id = ?",
-            (node_id,),
-        )
-        row = cur.fetchone()
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT tokens_processed, credits, last_credit_update, strikes, banned, sign_pub_b64 "
+                "FROM seed_ledger WHERE node_id = ?",
+                (node_id,),
+            )
+            row = cur.fetchone()
         if not row:
             return None
         return {
@@ -79,33 +116,38 @@ class TrackerDB:
             "last_credit_update": float(row[2]),
             "strikes": int(row[3]),
             "banned": bool(row[4]),
+            "sign_pub_b64": row[5],
         }
 
     def save_record(self, rec: SeedRecord) -> None:
-        self._conn.execute(
-            """
-            INSERT INTO seed_ledger (node_id, tokens_processed, credits, last_credit_update, strikes, banned)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(node_id) DO UPDATE SET
-                tokens_processed = excluded.tokens_processed,
-                credits = excluded.credits,
-                last_credit_update = excluded.last_credit_update,
-                strikes = excluded.strikes,
-                banned = excluded.banned
-            """,
-            (
-                rec.node_id,
-                rec.tokens_processed,
-                rec.credits,
-                rec.last_credit_update,
-                rec.strikes,
-                1 if rec.banned else 0,
-            ),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO seed_ledger (node_id, tokens_processed, credits, last_credit_update, strikes, banned, sign_pub_b64)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(node_id) DO UPDATE SET
+                    tokens_processed = excluded.tokens_processed,
+                    credits = excluded.credits,
+                    last_credit_update = excluded.last_credit_update,
+                    strikes = excluded.strikes,
+                    banned = excluded.banned,
+                    sign_pub_b64 = COALESCE(seed_ledger.sign_pub_b64, excluded.sign_pub_b64)
+                """,
+                (
+                    rec.node_id,
+                    rec.tokens_processed,
+                    rec.credits,
+                    rec.last_credit_update,
+                    rec.strikes,
+                    1 if rec.banned else 0,
+                    rec.sign_pub_b64,
+                ),
+            )
+            self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
 
 class QuotaLedger:
@@ -154,14 +196,15 @@ class QuotaLedger:
         elapsed = now - record.last_credit_update
         decayed = self.apply_decay(record.credits, elapsed)
 
+        safe_delta = max(0, int(tokens_delta))
         uptime_sec = max(0.0, now - record.registered_at)
         m_up = self.uptime_multiplier(uptime_sec)
         m_sc = self.scarcity_multiplier(replicas)
         layer_weight = max(1, record.layer_end - record.layer_start)
 
-        earned = tokens_delta * layer_weight * m_up * m_sc
+        earned = safe_delta * layer_weight * m_up * m_sc
         record.credits = min(self.credit_cap, decayed + earned)
-        record.tokens_processed += tokens_delta
+        record.tokens_processed += safe_delta
         record.last_credit_update = now
         return record.credits
 
@@ -180,15 +223,21 @@ class TrackerState:
         heartbeat_timeout_sec: float = 30.0,
         db_path: str | Path | None = None,
         secret: str | None = None,
+        admin_token: str | None = None,
+        spot_check_quorum: int = 1,
     ) -> None:
         self.heartbeat_timeout_sec = heartbeat_timeout_sec
         self.secret = secret
+        self.admin_token = admin_token
+        self.spot_check_quorum = max(1, int(spot_check_quorum))
         self.db = TrackerDB(db_path) if db_path else None
         self.manifests: dict[str, ModelManifest] = {}
         self.lobby_meta: dict[str, dict[str, Any]] = {}
         self.seeds: dict[str, SeedRecord] = {}
         self.ledger = QuotaLedger()
         self.audit_log: list[dict[str, Any]] = []
+        # Track distinct reporters that flagged a target node (anti-griefing quorum + dedup)
+        self._spot_reporters: dict[str, dict[str, float]] = {}
 
     @staticmethod
     def missing_layer_ranges(health: list[int]) -> list[list[int]]:
@@ -349,18 +398,66 @@ class TrackerState:
         )
 
 
+def _reg_sign_payload(reg: SeedRegistration) -> dict[str, Any]:
+    return {
+        "op": "register_seed",
+        "node_id": reg.node_id,
+        "url": reg.url.strip().rstrip("/"),
+        "public_key_b64": reg.public_key_b64,
+        "model_id": reg.model_id,
+        "layer_start": reg.layer_start,
+        "layer_end": reg.layer_end,
+        "timestamp": reg.timestamp,
+    }
+
+
+def _hb_sign_payload(hb: HeartbeatRequest) -> dict[str, Any]:
+    return {
+        "op": "heartbeat",
+        "node_id": hb.node_id,
+        "tokens_processed_delta": hb.tokens_processed_delta,
+        "latency_ms": hb.latency_ms,
+        "power_limit_pct": hb.power_limit_pct,
+        "timestamp": hb.timestamp,
+    }
+
+
+def _spot_sign_payload(report: SpotCheckReport) -> dict[str, Any]:
+    return {
+        "op": "spot_check",
+        "reporter_id": report.reporter_id,
+        "target_node_id": report.target_node_id,
+        "reference_node_id": report.reference_node_id,
+        "layer_start": report.layer_start,
+        "layer_end": report.layer_end,
+        "cosine_similarity": round(report.cosine_similarity, 6),
+        "timestamp": report.timestamp,
+    }
+
+
 def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
     tracker = state or TrackerState()
 
     async def verify_secret(x_swarm_secret: str | None = Header(default=None)) -> None:
-        if tracker.secret and x_swarm_secret != tracker.secret:
-            raise HTTPException(status_code=401, detail="Invalid or missing X-Swarm-Secret")
+        if tracker.secret:
+            if not x_swarm_secret or not hmac.compare_digest(x_swarm_secret, tracker.secret):
+                raise HTTPException(status_code=401, detail="Invalid or missing X-Swarm-Secret")
+
+    def _require_admin(x_tracker_admin_token: str | None) -> None:
+        if tracker.admin_token:
+            if not x_tracker_admin_token or not hmac.compare_digest(x_tracker_admin_token, tracker.admin_token):
+                raise HTTPException(status_code=403, detail="Invalid or missing X-Tracker-Admin-Token")
 
     app = FastAPI(title="SwarmLM Tracker v1.0", dependencies=[Depends(verify_secret)])
     app.state.tracker = tracker
 
     @app.post("/manifests")
     async def register_manifest(manifest: ModelManifest) -> dict[str, str]:
+        existing = tracker.manifests.get(manifest.model_id)
+        if existing is not None and (
+            existing.num_layers != manifest.num_layers or existing.hidden_size != manifest.hidden_size
+        ):
+            raise HTTPException(status_code=409, detail="Manifest conflict for existing model_id")
         tracker.manifests[manifest.model_id] = manifest
         tracker.lobby_meta.setdefault(
             manifest.model_id,
@@ -374,6 +471,11 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
         if not manifest_data:
             raise HTTPException(status_code=422, detail="Missing 'manifest' field")
         manifest = ModelManifest.model_validate(manifest_data)
+        existing = tracker.manifests.get(manifest.model_id)
+        if existing is not None and (
+            existing.num_layers != manifest.num_layers or existing.hidden_size != manifest.hidden_size
+        ):
+            raise HTTPException(status_code=409, detail="Manifest conflict for existing model_id")
         host_label = str(payload.get("host_label") or "@host").strip()[:48]
         tracker.manifests[manifest.model_id] = manifest
         tracker.lobby_meta[manifest.model_id] = {
@@ -387,7 +489,11 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
         return list(tracker.manifests.values())
 
     @app.delete("/manifests/{model_id:path}")
-    async def delete_manifest(model_id: str) -> dict[str, Any]:
+    async def delete_manifest(
+        model_id: str,
+        x_tracker_admin_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_admin(x_tracker_admin_token)
         removed = tracker.remove_manifest(model_id)
         return {"status": "removed" if removed else "not_found", "model_id": model_id, "removed": removed}
 
@@ -397,7 +503,11 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
 
     @app.post("/register_seed")
     async def register_seed(reg: SeedRegistration) -> dict[str, Any]:
+        if reg.layer_start >= reg.layer_end:
+            raise HTTPException(status_code=422, detail="layer_start must be less than layer_end")
+        clean_url = _validate_seed_url(reg.url)
         now = time.time()
+
         existing = tracker.seeds.get(reg.node_id)
         persisted = tracker.db.load_node(reg.node_id) if tracker.db else None
 
@@ -407,6 +517,30 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
         if is_banned:
             raise HTTPException(status_code=403, detail="Node is banned")
 
+        # Ed25519 ownership check: prevent hijacking an existing node_id!
+        bound_pub = (existing.sign_pub_b64 if existing else None) or (
+            persisted.get("sign_pub_b64") if persisted else None
+        )
+        if bound_pub is not None:
+            if not reg.sign_pub_b64 or not hmac.compare_digest(reg.sign_pub_b64, bound_pub):
+                raise HTTPException(status_code=403, detail="Node ID is already bound to another identity key")
+            if (
+                not reg.signature_b64
+                or reg.timestamp is None
+                or abs(now - reg.timestamp) > MAX_SIGNATURE_SKEW_SEC
+                or not verify_obj_signature(bound_pub, _reg_sign_payload(reg), reg.signature_b64)
+            ):
+                raise HTTPException(status_code=403, detail="Invalid Ed25519 signature for node registration")
+        elif reg.sign_pub_b64:
+            if (
+                not reg.signature_b64
+                or reg.timestamp is None
+                or abs(now - reg.timestamp) > MAX_SIGNATURE_SKEW_SEC
+                or not verify_obj_signature(reg.sign_pub_b64, _reg_sign_payload(reg), reg.signature_b64)
+            ):
+                raise HTTPException(status_code=403, detail="Invalid Ed25519 signature for node registration")
+            bound_pub = reg.sign_pub_b64
+
         tokens = existing.tokens_processed if existing else (persisted["tokens_processed"] if persisted else 0)
         credits = existing.credits if existing else (persisted["credits"] if persisted else 0.0)
         last_cu = existing.last_credit_update if existing else (persisted["last_credit_update"] if persisted else now)
@@ -414,7 +548,7 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
 
         rec = SeedRecord(
             node_id=reg.node_id,
-            url=reg.url,
+            url=clean_url,
             public_key_b64=reg.public_key_b64,
             model_id=reg.model_id,
             layer_start=reg.layer_start,
@@ -430,6 +564,7 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
             last_credit_update=last_cu,
             strikes=strikes,
             banned=False,
+            sign_pub_b64=bound_pub,
         )
         tracker.seeds[reg.node_id] = rec
         if tracker.db:
@@ -445,6 +580,20 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="Node is banned")
 
         now = time.time()
+        if rec.sign_pub_b64 is not None:
+            if (
+                not hb.signature_b64
+                or hb.timestamp is None
+                or abs(now - hb.timestamp) > MAX_SIGNATURE_SKEW_SEC
+                or not verify_obj_signature(rec.sign_pub_b64, _hb_sign_payload(hb), hb.signature_b64)
+            ):
+                raise HTTPException(status_code=403, detail="Invalid Ed25519 heartbeat signature")
+
+        # Anti-farming rate cap: bound self-reported token delta by realistic throughput per elapsed time
+        elapsed_hb = max(0.25, now - rec.last_heartbeat)
+        max_plausible_delta = max(256, int(elapsed_hb * 1500))
+        effective_delta = min(hb.tokens_processed_delta, max_plausible_delta)
+
         rec.last_heartbeat = now
         if hb.latency_ms is not None:
             rec.latency_ms = hb.latency_ms
@@ -457,7 +606,7 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
             if health and rec.layer_end <= len(health)
             else 1
         )
-        credits = tracker.ledger.award(rec, hb.tokens_processed_delta, min_replicas, now=now)
+        credits = tracker.ledger.award(rec, effective_delta, min_replicas, now=now)
         if tracker.db:
             tracker.db.save_record(rec)
         uptime_sec = now - rec.registered_at
@@ -475,21 +624,54 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
 
     @app.post("/spot_check")
     async def report_spot_check(report: SpotCheckReport) -> dict[str, Any]:
+        now = time.time()
+        if report.target_node_id == report.reference_node_id:
+            raise HTTPException(status_code=422, detail="target_node_id and reference_node_id must differ")
+
         rec = tracker.seeds.get(report.target_node_id)
+        ref = tracker.seeds.get(report.reference_node_id)
+        if rec is None or ref is None:
+            raise HTTPException(status_code=404, detail="Unknown target or reference node_id")
+        if rec.model_id != ref.model_id:
+            raise HTTPException(status_code=422, detail="Target and reference nodes serve different models")
+
+        if report.reporter_pub_b64:
+            if (
+                not report.signature_b64
+                or report.timestamp is None
+                or abs(now - report.timestamp) > MAX_SIGNATURE_SKEW_SEC
+                or not verify_obj_signature(report.reporter_pub_b64, _spot_sign_payload(report), report.signature_b64)
+            ):
+                raise HTTPException(status_code=403, detail="Invalid Ed25519 spot-check signature")
+
         action = "passed"
-        if report.cosine_similarity < 0.98 and rec is not None:
-            rec.strikes += 1
-            rec.credits = 0.0
-            if report.cosine_similarity < 0.90 or rec.strikes >= 2:
-                rec.banned = True
-                action = "banned"
+        if report.cosine_similarity < 0.98:
+            # Deduplicate per reporter within a 60s window & enforce quorum when configured
+            reporter_key = report.reporter_pub_b64 or report.reporter_id
+            bucket = tracker._spot_reporters.setdefault(report.target_node_id, {})
+            # Prune expired reports (> 600s)
+            bucket = {k: ts for k, ts in bucket.items() if (now - ts) <= 600.0}
+            tracker._spot_reporters[report.target_node_id] = bucket
+            prev_ts = bucket.get(reporter_key)
+            if prev_ts is not None and (now - prev_ts) < 5.0:
+                action = "duplicate_ignored"
             else:
-                action = "strike_warning"
-            if tracker.db:
-                tracker.db.save_record(rec)
+                bucket[reporter_key] = now
+                if len(bucket) < tracker.spot_check_quorum:
+                    action = "pending_quorum"
+                else:
+                    rec.strikes += 1
+                    rec.credits = 0.0
+                    if report.cosine_similarity < 0.90 or rec.strikes >= 2:
+                        rec.banned = True
+                        action = "banned"
+                    else:
+                        action = "strike_warning"
+                    if tracker.db:
+                        tracker.db.save_record(rec)
 
         entry = {
-            "timestamp": time.time(),
+            "timestamp": now,
             "target": report.target_node_id,
             "reference": report.reference_node_id,
             "layers": f"{report.layer_start}-{report.layer_end}",
@@ -575,8 +757,16 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--db", default=None, help="SQLite DB path for quota persistence")
-    parser.add_argument("--secret", default=None, help="Optional X-Swarm-Secret room key")
+    parser.add_argument("--secret", default=None, help="Optional X-Swarm-Secret room key (or STRATA_SWARM_SECRET env)")
+    parser.add_argument("--spot-check-quorum", type=int, default=1, help="Distinct reporters required before banning")
     args = parser.parse_args()
 
-    st = TrackerState(db_path=args.db, secret=args.secret)
+    secret = args.secret or os.environ.get("STRATA_SWARM_SECRET")
+    admin_tok = os.environ.get("STRATA_TRACKER_ADMIN_TOKEN")
+    st = TrackerState(
+        db_path=args.db,
+        secret=secret,
+        admin_token=admin_tok,
+        spot_check_quorum=args.spot_check_quorum,
+    )
     uvicorn.run(create_tracker_app(st), host=args.host, port=args.port, log_level="warning")

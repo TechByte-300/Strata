@@ -505,13 +505,13 @@ def load_resource_limits(
 ) -> dict[str, Any]:
     path = config_path or _RESOURCES_FILE
     snapshot = hw or get_hardware_snapshot(include_limits=False)
-    if path.exists():
-        try:
+    try:
+        if path.exists():
             stored = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(stored, dict):
                 return _clamp_limits(stored, snapshot)
-        except Exception:
-            pass
+    except Exception:
+        pass
     return default_resource_limits(snapshot)
 
 

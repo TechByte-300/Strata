@@ -1,5 +1,25 @@
 /* Strata Desktop v1.0 — P2P Distributed LLM Swarm + Local IDE Workspace + GitHub Skills Library */
 
+// Attach per-session local API token automatically to all same-origin /api/ and /v1/ requests
+(function () {
+  const tokenMeta = document.querySelector('meta[name="strata-token"]');
+  const strataToken = tokenMeta ? tokenMeta.getAttribute("content") || "" : "";
+  if (strataToken && typeof window.fetch === "function") {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const url = typeof input === "string" ? input : input?.url || "";
+      if (url.startsWith("/api/") || url.startsWith("/v1/")) {
+        const nextInit = { ...(init || {}) };
+        const hdrs = new Headers(nextInit.headers || (typeof input !== "string" ? input?.headers : undefined));
+        hdrs.set("X-Strata-Token", strataToken);
+        nextInit.headers = hdrs;
+        return origFetch(input, nextInit);
+      }
+      return origFetch(input, init);
+    };
+  }
+})();
+
 let lastStatus = null;
 let chatHistory = [];
 let activeTab = "lobby";
@@ -481,7 +501,14 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeExternalUrl(rawUrl) {
+  const u = String(rawUrl || "").trim();
+  if (/^https?:\/\//i.test(u)) return u;
+  return "#";
 }
 
 function showToast(msg) {
@@ -698,7 +725,7 @@ function renderFileContentInto(container, fileObj, mode = "rendered") {
   if (kind === "pdf" && mode !== "source") {
     const src = fileObj.dataUrl || fileObj.raw_url || "";
     container.innerHTML = src
-      ? `<iframe class="preview-iframe" src="${escapeHtml(src)}" title="${escapeHtml(fileObj.name)}"></iframe>`
+      ? `<iframe class="preview-iframe" sandbox="allow-same-origin" src="${escapeHtml(src)}" title="${escapeHtml(fileObj.name)}"></iframe>`
       : `<div class="muted">PDF preview unavailable</div>`;
     return;
   }
@@ -721,7 +748,7 @@ function renderFileContentInto(container, fileObj, mode = "rendered") {
   }
 
   if (kind === "html" && mode !== "source") {
-    container.innerHTML = `<iframe class="preview-iframe" sandbox="allow-scripts" srcdoc="${escapeHtml(content)}" title="${escapeHtml(fileObj.name)}"></iframe>`;
+    container.innerHTML = `<iframe class="preview-iframe" sandbox="" srcdoc="${escapeHtml(content)}" title="${escapeHtml(fileObj.name)}"></iframe>`;
     return;
   }
 
@@ -1107,7 +1134,7 @@ function renderRepoCard(repo) {
         ${tagsHtml ? `<div class="skill-tags">${tagsHtml}</div>` : ""}
       </div>
       <div class="skill-card-foot">
-        <a href="${escapeHtml(repo.url)}" target="_blank" rel="noopener" class="muted" style="text-decoration:none;">GitHub ↗</a>
+        <a href="${escapeHtml(safeExternalUrl(repo.url))}" target="_blank" rel="noopener noreferrer" class="muted" style="text-decoration:none;">GitHub ↗</a>
         <button type="button" class="btn primary xs" data-browse-repo="${escapeHtml(repo.repo)}">${escapeHtml(t("browse_skills"))}</button>
       </div>
     </div>
@@ -1181,7 +1208,7 @@ async function inspectGitHubRepo(source) {
     starsEl.textContent = typeof repo.stars === "number" ? `★ ${repo.stars.toLocaleString()}` : "";
     starsEl.classList.toggle("hidden", typeof repo.stars !== "number");
     descEl.textContent = repo.description || "";
-    linkEl.href = repo.url || "#";
+    linkEl.href = safeExternalUrl(repo.url);
 
     const found = data.skills || [];
     const installedSet = new Set(installedSkills.map((s) => `${s.source_repo}:${s.source_path}`));
@@ -1200,7 +1227,7 @@ async function inspectGitHubRepo(source) {
               <p class="skill-prompt mono" style="font-size:11px;">${escapeHtml(sk.path)}</p>
             </div>
             <div class="skill-card-foot">
-              <a href="${escapeHtml(sk.source_url)}" target="_blank" rel="noopener" class="muted" style="text-decoration:none;">SKILL.md ↗</a>
+              <a href="${escapeHtml(safeExternalUrl(sk.source_url))}" target="_blank" rel="noopener noreferrer" class="muted" style="text-decoration:none;">SKILL.md ↗</a>
               <button type="button" class="btn ${isInst ? "secondary" : "primary"} xs" data-install-idx="${idx}">
                 ${escapeHtml(isInst ? t("update") : t("install"))}
               </button>
@@ -1313,7 +1340,7 @@ function renderInstalledSkills() {
       document.getElementById("view-skill-content").textContent = sk.content || sk.body || "";
       const ghLink = document.getElementById("view-skill-github");
       if (sk.source_url) {
-        ghLink.href = sk.source_url;
+        ghLink.href = safeExternalUrl(sk.source_url);
         ghLink.classList.remove("hidden");
       } else {
         ghLink.classList.add("hidden");
@@ -2425,7 +2452,8 @@ function applyWorkspaceViewMode(mode) {
   const btnPrev = document.getElementById("btn-ws-mode-preview");
   const btnEdit = document.getElementById("btn-ws-mode-edit");
   const btnSave = document.getElementById("btn-ws-save-file");
-  const editable = Boolean(wsCurrentFile && wsCurrentFile.editable !== false);
+  const isReadOnly = appSettings.permissionMode === "readonly";
+  const editable = Boolean(wsCurrentFile && wsCurrentFile.editable !== false && !isReadOnly);
 
   wsViewMode = !editable ? "preview" : mode;
   if (btnEdit) btnEdit.disabled = !editable;
@@ -2531,17 +2559,33 @@ document.getElementById("btn-ws-save-file").addEventListener("click", async () =
   const proj = getActiveProject();
   const root = proj.path || serverCwd;
   if (!root || !wsCurrentFileRel) return;
-  const content = document.getElementById("ws-editor-textarea").value;
-  const r = await fetch("/api/workspace/save_file", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ root, rel: wsCurrentFileRel, content }),
-  });
-  if (r.ok) {
-    showToast(isRu() ? `Сохранено: ${wsCurrentFileRel}` : `Saved: ${wsCurrentFileRel}`);
-  } else {
-    showToast(isRu() ? "Ошибка сохранения файла" : "Failed to save file");
+  if (appSettings.permissionMode === "readonly") {
+    showToast(isRu() ? "Режим «Только чтение»: сохранение файлов запрещено" : "Read-only mode: saving files is blocked");
+    return;
   }
+  const doSave = async () => {
+    const content = document.getElementById("ws-editor-textarea").value;
+    const r = await fetch("/api/workspace/save_file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ root, rel: wsCurrentFileRel, content }),
+    });
+    if (r.ok) {
+      showToast(isRu() ? `Сохранено: ${wsCurrentFileRel}` : `Saved: ${wsCurrentFileRel}`);
+    } else {
+      showToast(isRu() ? "Ошибка сохранения файла" : "Failed to save file");
+    }
+  };
+  if (appSettings.permissionMode === "review") {
+    openConfirmDialog({
+      title: isRu() ? "Подтвердить сохранение файла?" : "Confirm file save?",
+      message: isRu() ? `Сохранить изменения в «${wsCurrentFileRel}»?` : `Save changes to "${wsCurrentFileRel}"?`,
+      confirmLabel: t("save"),
+      onConfirm: doSave,
+    });
+    return;
+  }
+  await doSave();
 });
 
 document.getElementById("btn-ws-attach-file").addEventListener("click", () => {
@@ -3527,18 +3571,19 @@ function renderSeedPipelineMap(data) {
               const online = s.alive && !s.banned;
               const isBackup = s.node_id.toLowerCase().includes("backup");
               const isLocal = String(s.url || "").includes("127.0.0.1") || String(s.url || "").includes("localhost");
+              const safeLat = Number.isFinite(Number(s.latency_ms)) ? Number(s.latency_ms) : 0;
               const tag = isBackup
                 ? (isRu() ? "резерв" : "backup")
                 : isLocal
                 ? (isRu() ? "ваш ПК" : "this PC")
-                : `${s.latency_ms}${t("ms_unit")}`;
+                : `${safeLat}${t("ms_unit")}`;
               return `
                 <div class="pipe-peer-pill ${online ? "" : "offline"}">
                   <span class="pipe-peer-left">
                     <span class="tab-dot ${online ? "online" : ""}"></span>
                     <span class="truncate mono">${escapeHtml(s.node_id)}</span>
                   </span>
-                  <span class="muted mono" style="font-size:10px;flex-shrink:0;">${tag}</span>
+                  <span class="muted mono" style="font-size:10px;flex-shrink:0;">${escapeHtml(tag)}</span>
                 </div>`;
             })
             .join("")
@@ -3639,9 +3684,9 @@ function renderNodeTable(data) {
             <span class="mono muted" style="font-size:10.5px;">${isRu() ? "Слои" : "Layers"} ${ls}–${Math.max(ls, le - 1)} (${Math.round(((le - ls) / totalLayers) * 100)}%)</span>
           </div>
         </td>
-        <td class="mono ${pingCls}">${ping} ${t("ms_unit")}</td>
-        <td class="mono">${formatUptimeHuman(s.uptime_sec)} (${s.uptime_multiplier}x)</td>
-        <td class="mono">${s.credits} ${t("cr_unit")}</td>
+        <td class="mono ${pingCls}">${escapeHtml(ping)} ${escapeHtml(t("ms_unit"))}</td>
+        <td class="mono">${escapeHtml(formatUptimeHuman(s.uptime_sec))} (${escapeHtml(Number(s.uptime_multiplier || 1))}x)</td>
+        <td class="mono">${escapeHtml(Number(s.credits || 0))} ${escapeHtml(t("cr_unit"))}</td>
         <td class="${statusCls}"><strong>${escapeHtml(statusText)}</strong></td>
       `;
       tbody.appendChild(tr);
@@ -3658,7 +3703,7 @@ function renderNodeTable(data) {
       .reverse()
       .map(
         (a) =>
-          `<div class="audit-item"><strong>${escapeHtml(a.target)}</strong> vs ${escapeHtml(a.reference)} (${escapeHtml(a.layers)}) → cos=${a.cosine_similarity} [${escapeHtml(a.action)}]</div>`
+          `<div class="audit-item"><strong>${escapeHtml(a.target)}</strong> vs ${escapeHtml(a.reference)} (${escapeHtml(a.layers)}) → cos=${escapeHtml(Number(a.cosine_similarity ?? 0))} [${escapeHtml(a.action)}]</div>`
       )
       .join("");
   }
@@ -4313,6 +4358,16 @@ const PERM_MODES = [
   { id: "readonly", labelEn: "Read-only", labelRu: "Только чтение", descEn: "Chat without modifying workspace files.", descRu: "Только чат без изменения файлов.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>' },
 ];
 
+async function syncPermissionModeToServer(mode) {
+  try {
+    await fetch("/api/workspace/permissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: mode || "auto" }),
+    });
+  } catch (_) {}
+}
+
 function renderPermissions() {
   const curId = appSettings.permissionMode || "auto";
   const cur = PERM_MODES.find((m) => m.id === curId) || PERM_MODES[1];
@@ -4342,7 +4397,9 @@ function renderPermissions() {
     btn.addEventListener("click", () => {
       appSettings.permissionMode = btn.dataset.permId;
       saveSettings();
+      syncPermissionModeToServer(appSettings.permissionMode);
       renderPermissions();
+      if (wsCurrentFile) applyWorkspaceViewMode(wsViewMode);
       document.getElementById("perm-popover")?.classList.add("hidden");
     });
   });
@@ -4431,7 +4488,7 @@ function renderUpdateUI(u) {
   if (!shouldShow) return;
 
   if (bannerLink && u.release_url) {
-    bannerLink.href = u.release_url;
+    bannerLink.href = safeExternalUrl(u.release_url);
     bannerLink.textContent = isRu() ? "Что нового" : "Release notes";
   }
 
@@ -4546,6 +4603,7 @@ document.getElementById("btn-copy-load-logs")?.addEventListener("click", (e) => 
 
 applySettingsToUI();
 applyLanguage();
+syncPermissionModeToServer(appSettings.permissionMode || "auto");
 renderProjectsAndThreads();
 loadActiveThreadToChat();
 refreshInstalledSkills();

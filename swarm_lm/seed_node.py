@@ -1,16 +1,32 @@
-"""SwarmLM v1.0 Seed Node: persistent HTTP pool, LRU/TTL KV-cache, onion routing, --layers auto, and optional secret."""
+"""SwarmLM v1.0 Seed Node: end-to-end encrypted tensor forwarding, SSRF allowlist, replay protection, and Ed25519 heartbeats."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hmac
+import ipaddress
+import os
 import time
+from collections import OrderedDict
+from urllib.parse import urlparse
 
 import httpx
 import torch
 from fastapi import Depends, FastAPI, Header, HTTPException
 
-from swarm_lm.crypto import NodeKeyPair, deserialize_tensor, peel_onion, serialize_tensor
+from swarm_lm.crypto import (
+    NodeKeyPair,
+    SigningKeyPair,
+    decrypt_tensor_for_hop,
+    deserialize_tensor,
+    encode_return_tensor_payload,
+    encrypt_tensor_for_hop,
+    peel_onion,
+    serialize_tensor,
+    wrap_return_layer,
+)
 from swarm_lm.model_slice import HFLayerSlice, TinyLayerSlice
 from swarm_lm.protocol import (
     ForwardResponse,
@@ -20,6 +36,29 @@ from swarm_lm.protocol import (
     RecommendSliceResponse,
     SeedRegistration,
 )
+from swarm_lm.tracker import _hb_sign_payload, _reg_sign_payload
+
+MAX_ENVELOPE_AGE_SEC = 120.0
+MAX_REPLAY_CACHE = 4096
+MAX_SEQ_LEN = 8192
+MAX_START_POS = 32768
+
+
+def _is_safe_peer_url_syntax(raw_url: str) -> str | None:
+    url = str(raw_url or "").strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if not parsed.hostname or parsed.username or parsed.password:
+        return None
+    host = parsed.hostname.lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return None
+    except ValueError:
+        pass
+    return url
 
 
 class SeedRuntime:
@@ -36,6 +75,8 @@ class SeedRuntime:
         vram_budget_mb: int = 2048,
         secret: str | None = None,
         http_client: httpx.AsyncClient | None = None,
+        admin_token: str | None = None,
+        allow_chaos_admin: bool = False,
     ) -> None:
         self.node_id = node_id
         self.url = url.rstrip("/")
@@ -47,12 +88,20 @@ class SeedRuntime:
         self.power_limit_pct = power_limit_pct
         self.vram_budget_mb = vram_budget_mb
         self.secret = secret
+        self.admin_token = admin_token
+        self.allow_chaos_admin = allow_chaos_admin
         self.keypair = NodeKeyPair.generate()
+        self.sign_keypair = SigningKeyPair.generate()
         self.tokens_since_hb = 0
         self.total_tokens = 0
         self.offline = False
         self._external_client = http_client
         self._pool: httpx.AsyncClient | None = None
+        # Replay protection cache: jti -> timestamp
+        self._seen_jti: OrderedDict[str, float] = OrderedDict()
+        # SSRF protection: known registered peer URLs fetched from our tracker
+        self._known_peer_urls: set[str] = set()
+        self._peers_refreshed_at: float = 0.0
 
     def _headers(self) -> dict[str, str]:
         return {"X-Swarm-Secret": self.secret} if self.secret else {}
@@ -65,6 +114,7 @@ class SeedRuntime:
                 timeout=20.0,
                 limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
                 headers=self._headers(),
+                follow_redirects=False,
             )
         return self._pool
 
@@ -73,6 +123,48 @@ class SeedRuntime:
             await self._pool.aclose()
             self._pool = None
 
+    def check_and_record_replay(self, jti: str | None, ts: float | None) -> None:
+        now = time.time()
+        if ts is not None and abs(now - float(ts)) > MAX_ENVELOPE_AGE_SEC:
+            raise HTTPException(status_code=400, detail="Expired onion envelope")
+        if jti:
+            # Prune stale entries
+            while self._seen_jti:
+                oldest_k, oldest_ts = next(iter(self._seen_jti.items()))
+                if (now - oldest_ts) > MAX_ENVELOPE_AGE_SEC or len(self._seen_jti) > MAX_REPLAY_CACHE:
+                    self._seen_jti.pop(oldest_k, None)
+                else:
+                    break
+            if jti in self._seen_jti:
+                raise HTTPException(status_code=400, detail="Replayed onion envelope")
+            self._seen_jti[jti] = now
+
+    async def authorize_next_url(self, next_url: str) -> str:
+        """Prevent SSRF & X-Swarm-Secret exfiltration by allowing forwarding ONLY to tracker-registered peers."""
+        clean = _is_safe_peer_url_syntax(next_url)
+        if not clean:
+            raise HTTPException(status_code=403, detail="Disallowed next hop URL")
+
+        now = time.time()
+        if clean not in self._known_peer_urls or (now - self._peers_refreshed_at) > 15.0:
+            try:
+                client = self._get_client()
+                r = await client.get(f"{self.tracker_url}/status", headers=self._headers(), timeout=4.0)
+                if r.status_code == 200:
+                    seeds = r.json().get("seeds") or []
+                    self._known_peer_urls = {
+                        str(s.get("url") or "").strip().rstrip("/")
+                        for s in seeds
+                        if not s.get("banned") and s.get("url")
+                    }
+                    self._peers_refreshed_at = now
+            except Exception:
+                pass
+
+        if clean not in self._known_peer_urls:
+            raise HTTPException(status_code=403, detail="Untrusted next hop URL (not registered on tracker)")
+        return clean
+
     async def register_with_tracker(self) -> None:
         client = self._get_client()
         await client.post(
@@ -80,6 +172,7 @@ class SeedRuntime:
             json=self.layer_slice.manifest.model_dump(),
             headers=self._headers(),
         )
+        now = time.time()
         reg = SeedRegistration(
             node_id=self.node_id,
             url=self.url,
@@ -91,7 +184,10 @@ class SeedRuntime:
             latency_ms=self.latency_ms,
             power_limit_pct=self.power_limit_pct,
             vram_budget_mb=self.vram_budget_mb,
+            sign_pub_b64=self.sign_keypair.public_key_b64,
+            timestamp=now,
         )
+        reg.signature_b64 = self.sign_keypair.sign_obj(_reg_sign_payload(reg))
         await client.post(
             f"{self.tracker_url}/register_seed",
             json=reg.model_dump(),
@@ -105,12 +201,15 @@ class SeedRuntime:
         self.tokens_since_hb = 0
         client = self._get_client()
         try:
+            now = time.time()
             hb = HeartbeatRequest(
                 node_id=self.node_id,
                 tokens_processed_delta=delta,
                 latency_ms=self.latency_ms,
                 power_limit_pct=self.power_limit_pct,
+                timestamp=now,
             )
+            hb.signature_b64 = self.sign_keypair.sign_obj(_hb_sign_payload(hb))
             await client.post(
                 f"{self.tracker_url}/heartbeat",
                 json=hb.model_dump(),
@@ -124,8 +223,14 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
     hb_task: asyncio.Task[None] | None = None
 
     async def verify_secret(x_swarm_secret: str | None = Header(default=None)) -> None:
-        if runtime.secret and x_swarm_secret != runtime.secret:
-            raise HTTPException(status_code=401, detail="Invalid or missing X-Swarm-Secret")
+        if runtime.secret:
+            if not x_swarm_secret or not hmac.compare_digest(x_swarm_secret, runtime.secret):
+                raise HTTPException(status_code=401, detail="Invalid or missing X-Swarm-Secret")
+
+    def _require_seed_admin(x_seed_admin_token: str | None) -> None:
+        if runtime.admin_token:
+            if not x_seed_admin_token or not hmac.compare_digest(x_seed_admin_token, runtime.admin_token):
+                raise HTTPException(status_code=403, detail="Invalid or missing X-Seed-Admin-Token")
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -164,7 +269,6 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             "node_id": runtime.node_id,
             "layers": [runtime.layer_slice.layer_start, runtime.layer_slice.layer_end],
             "tee": runtime.tee_enabled,
-            "malicious": runtime.malicious,
             "total_tokens": runtime.total_tokens,
         }
 
@@ -182,21 +286,48 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
         try:
             hop_layer = peel_onion(runtime.keypair.private_key, req.onion_envelope)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid onion envelope: {exc}") from exc
+            raise HTTPException(status_code=400, detail="Invalid onion envelope") from exc
+
+        runtime.check_and_record_replay(hop_layer.get("jti"), hop_layer.get("ts"))
+
+        if req.start_pos < 0 or req.start_pos > MAX_START_POS:
+            raise HTTPException(status_code=400, detail="start_pos out of allowed bounds")
+
+        # Decrypt activation tensor (preferred end-to-end encrypted path)
+        try:
+            if req.encrypted_tensor:
+                t_b64, t_shape, t_dtype = decrypt_tensor_for_hop(runtime.keypair.private_key, req.encrypted_tensor)
+            else:
+                t_b64, t_shape, t_dtype = req.tensor_b64, req.tensor_shape, req.tensor_dtype
+
+            expected_hidden = runtime.layer_slice.manifest.hidden_size
+            if (
+                len(t_shape) != 3
+                or t_shape[0] != 1
+                or not (1 <= t_shape[1] <= MAX_SEQ_LEN)
+                or t_shape[2] != expected_hidden
+            ):
+                raise ValueError("Invalid activation tensor shape for this model")
+
+            hidden = deserialize_tensor(
+                t_b64,
+                t_shape,
+                dtype=t_dtype,
+                device=runtime.layer_slice.device,
+                target_dtype=runtime.layer_slice.param_dtype,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid tensor payload") from exc
 
         if runtime.latency_ms > 0:
             await asyncio.sleep(runtime.latency_ms / 1000.0)
 
-        hidden = deserialize_tensor(
-            req.tensor_b64,
-            req.tensor_shape,
-            dtype=req.tensor_dtype,
-            device=runtime.layer_slice.device,
-            target_dtype=runtime.layer_slice.param_dtype,
-        )
+        effective_sid = str(hop_layer.get("hop_sid") or req.session_id)
         out = runtime.layer_slice.forward(
             hidden,
-            session_id=req.session_id,
+            session_id=effective_sid,
             start_pos=req.start_pos,
             is_prefill=req.is_prefill,
         )
@@ -208,23 +339,41 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
         runtime.tokens_since_hb += seq_len
         runtime.total_tokens += seq_len
 
-        out_b64, out_shape, out_dtype = serialize_tensor(out, dtype=req.tensor_dtype)
+        out_b64, out_shape, out_dtype = serialize_tensor(out, dtype=t_dtype)
         next_url = hop_layer.get("next_url")
+        next_pub = hop_layer.get("next_pub")
         next_envelope = hop_layer.get("next_envelope")
+        ret_key_b64 = hop_layer.get("ret_key")
+        ret_key = base64.b64decode(ret_key_b64, validate=True) if isinstance(ret_key_b64, str) else None
 
         if next_url and next_envelope:
-            next_req = OnionForwardRequest(
-                session_id=req.session_id,
-                start_pos=req.start_pos,
-                is_prefill=req.is_prefill,
-                onion_envelope=next_envelope,
-                tensor_b64=out_b64,
-                tensor_shape=out_shape,
-                tensor_dtype=out_dtype,
-            )
+            safe_next = await runtime.authorize_next_url(str(next_url))
+            if next_pub:
+                next_enc = encrypt_tensor_for_hop(str(next_pub), out_b64, out_shape, out_dtype)
+                next_req = OnionForwardRequest(
+                    session_id="opaque",
+                    start_pos=req.start_pos,
+                    is_prefill=req.is_prefill,
+                    onion_envelope=next_envelope,
+                    encrypted_tensor=next_enc,
+                    tensor_b64="",
+                    tensor_shape=[],
+                    tensor_dtype=out_dtype,
+                )
+            else:
+                next_req = OnionForwardRequest(
+                    session_id=req.session_id,
+                    start_pos=req.start_pos,
+                    is_prefill=req.is_prefill,
+                    onion_envelope=next_envelope,
+                    tensor_b64=out_b64,
+                    tensor_shape=out_shape,
+                    tensor_dtype=out_dtype,
+                )
+
             client = runtime._get_client()
             resp = await client.post(
-                f"{next_url.rstrip('/')}/forward",
+                f"{safe_next}/forward",
                 json=next_req.model_dump(),
                 headers=runtime._headers(),
             )
@@ -232,6 +381,18 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             downstream = ForwardResponse.model_validate(resp.json())
 
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if ret_key is not None and downstream.encrypted_tensor:
+                wrapped_ret = wrap_return_layer(ret_key, downstream.encrypted_tensor.encode("ascii"))
+                return ForwardResponse(
+                    session_id=downstream.session_id,
+                    encrypted_tensor=wrapped_ret,
+                    tensor_b64="",
+                    tensor_shape=[],
+                    tensor_dtype=downstream.tensor_dtype,
+                    hops_executed=downstream.hops_executed + 1,
+                    elapsed_ms=round(elapsed_ms, 2),
+                )
+
             return ForwardResponse(
                 session_id=downstream.session_id,
                 tensor_b64=downstream.tensor_b64,
@@ -242,6 +403,19 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             )
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if ret_key is not None and req.encrypted_tensor:
+            ret_plain = encode_return_tensor_payload(out_b64, out_shape, out_dtype)
+            wrapped_ret = wrap_return_layer(ret_key, ret_plain)
+            return ForwardResponse(
+                session_id="opaque",
+                encrypted_tensor=wrapped_ret,
+                tensor_b64="",
+                tensor_shape=[],
+                tensor_dtype=out_dtype,
+                hops_executed=1,
+                elapsed_ms=round(elapsed_ms, 2),
+            )
+
         return ForwardResponse(
             session_id=req.session_id,
             tensor_b64=out_b64,
@@ -252,17 +426,32 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
         )
 
     @app.post("/admin/toggle_offline")
-    async def toggle_offline(offline: bool = True) -> dict[str, object]:
+    async def toggle_offline(
+        offline: bool = True,
+        x_seed_admin_token: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _require_seed_admin(x_seed_admin_token)
         runtime.offline = offline
         return {"node_id": runtime.node_id, "offline": runtime.offline}
 
     @app.post("/admin/toggle_malicious")
-    async def toggle_malicious(malicious: bool = True) -> dict[str, object]:
+    async def toggle_malicious(
+        malicious: bool = True,
+        x_seed_admin_token: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _require_seed_admin(x_seed_admin_token)
+        if not runtime.allow_chaos_admin:
+            raise HTTPException(status_code=403, detail="Chaos admin toggle is disabled in production")
         runtime.malicious = malicious
         return {"node_id": runtime.node_id, "malicious": runtime.malicious}
 
     @app.post("/admin/config")
-    async def update_config(power_limit_pct: int | None = None, latency_ms: float | None = None) -> dict[str, object]:
+    async def update_config(
+        power_limit_pct: int | None = None,
+        latency_ms: float | None = None,
+        x_seed_admin_token: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        _require_seed_admin(x_seed_admin_token)
         if power_limit_pct is not None:
             runtime.power_limit_pct = max(5, min(100, power_limit_pct))
         if latency_ms is not None:
@@ -314,9 +503,11 @@ if __name__ == "__main__":
     parser.add_argument("--tee", action="store_true")
     parser.add_argument("--malicious", action="store_true")
     parser.add_argument("--power-limit", type=int, default=10)
-    parser.add_argument("--secret", default=None)
+    parser.add_argument("--secret", default=None, help="Swarm secret (prefer STRATA_SWARM_SECRET env var)")
     args = parser.parse_args()
 
+    secret = args.secret or os.environ.get("STRATA_SWARM_SECRET")
+    admin_token = os.environ.get("STRATA_SEED_ADMIN_TOKEN") or base64.urlsafe_b64encode(os.urandom(24)).decode("ascii")
     device = "cuda" if (args.mode == "real" and torch.cuda.is_available()) else "cpu"
 
     if args.layers == "auto":
@@ -331,9 +522,9 @@ if __name__ == "__main__":
             from swarm_lm.model_slice import _build_lightweight_hf_manifest
 
             cfg_path = Path(hf_hub_download(repo_id=args.hf_model, filename="config.json"))
-            cfg = AutoConfig.from_pretrained(cfg_path.parent)
+            cfg = AutoConfig.from_pretrained(cfg_path.parent, trust_remote_code=False)
             model_id = _build_lightweight_hf_manifest(args.hf_model, cfg, cfg_path.parent).model_id
-        layer_start, layer_end = _resolve_auto_layers(args.tracker, model_id, args.slice_size, args.secret)
+        layer_start, layer_end = _resolve_auto_layers(args.tracker, model_id, args.slice_size, secret)
     else:
         start_s, end_s = args.layers.split(":")
         layer_start, layer_end = int(start_s), int(end_s)
@@ -353,6 +544,7 @@ if __name__ == "__main__":
         tee_enabled=args.tee,
         malicious=args.malicious,
         power_limit_pct=args.power_limit,
-        secret=args.secret,
+        secret=secret,
+        admin_token=admin_token,
     )
     uvicorn.run(create_seed_app(rt), host=args.host, port=args.port, log_level="warning")

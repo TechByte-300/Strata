@@ -5,22 +5,26 @@ from __future__ import annotations
 import asyncio
 import gc
 import hashlib
+import hmac
+import ipaddress
 import json
 import mimetypes
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 import torch
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -655,11 +659,80 @@ class WorkspaceSaveFileRequest(BaseModel):
     content: str
 
 
+class WorkspacePermissionsRequest(BaseModel):
+    mode: str
+
+
+_ALLOWED_AVATAR_HOSTS = {
+    "huggingface.co",
+    "cdn-avatars.huggingface.co",
+    "cdn-uploads.huggingface.co",
+    "aeiljuispo.cloudimg.io",
+}
+_ALLOWED_AVATAR_MIMES = {
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+}
+_MAX_AVATAR_BYTES = 2 * 1024 * 1024
+_MEM_CACHE_MAX = 256
+_BLOCKED_SYSTEM_PATH_MARKERS = (
+    "\\windows\\system32",
+    "\\windows\\syswow64",
+    "\\start menu\\programs\\startup",
+)
+
+
+def _is_safe_http_url(raw_url: str, *, require_https: bool = False, block_private: bool = False) -> str | None:
+    url = str(raw_url or "").strip()
+    parsed = urlparse(url)
+    allowed_schemes = ("https",) if require_https else ("http", "https")
+    if parsed.scheme not in allowed_schemes:
+        return None
+    if not parsed.hostname or parsed.username or parsed.password:
+        return None
+    host = parsed.hostname.lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return None
+        if block_private and (ip.is_private or ip.is_loopback or ip.is_reserved):
+            return None
+    except ValueError:
+        if block_private and host in ("localhost", "localhost.localdomain"):
+            return None
+    return url
+
+
+def _is_allowed_avatar_url(raw_url: str) -> str | None:
+    url = _is_safe_http_url(raw_url, require_https=True, block_private=True)
+    if not url:
+        return None
+    host = (urlparse(url).hostname or "").lower()
+    if host in _ALLOWED_AVATAR_HOSTS or host.endswith(".huggingface.co") or host.endswith(".hf.co"):
+        return url
+    return None
+
+
+def _is_blocked_system_path(raw: str | Path) -> bool:
+    s = str(raw or "").strip()
+    if s.startswith("\\\\") or s.startswith("//"):
+        return True
+    low = str(Path(s).expanduser().resolve()).lower().replace("/", "\\")
+    return any(marker in low for marker in _BLOCKED_SYSTEM_PATH_MARKERS)
+
+
 def _safe_resolve_under(root: Path, rel: str) -> Path:
+    if _is_blocked_system_path(root):
+        raise HTTPException(status_code=403, detail="Access to system or network path is blocked")
     root_resolved = root.expanduser().resolve()
     target = (root_resolved / rel).resolve()
     if target != root_resolved and root_resolved not in target.parents:
         raise HTTPException(status_code=403, detail="Path escapes workspace root")
+    if _is_blocked_system_path(target):
+        raise HTTPException(status_code=403, detail="Access to system or startup path is blocked")
     return target
 
 
@@ -710,9 +783,124 @@ def create_ui_app(
     loading_state: dict[str, Any] | None = None,
     on_load_model: Callable[[str, str | None], Awaitable[dict[str, Any]]] | None = None,
     on_unload_model: Callable[[str | None, str | None], Awaitable[dict[str, Any]]] | None = None,
+    api_token: str | None = None,
+    local_seed_admin_token: str | None = None,
+    tracker_admin_token: str | None = None,
+    strict_workspace_roots: bool = False,
+    enforce_localhost_host: bool = False,
 ) -> FastAPI:
     app = FastAPI(title="Strata Desktop")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    _LOCALHOST_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+    allowed_workspace_roots: set[Path] = {Path.cwd().resolve()}
+    workspace_state: dict[str, str] = {"permission_mode": "auto"}
+
+    def _is_authenticated_request(request: Request) -> bool:
+        if not api_token:
+            return True
+        presented = request.headers.get("x-strata-token")
+        if not presented:
+            auth = request.headers.get("authorization") or ""
+            if auth.lower().startswith("bearer "):
+                presented = auth[7:].strip()
+        if not presented:
+            presented = request.cookies.get("strata_session")
+        return bool(presented and hmac.compare_digest(presented, api_token))
+
+    @app.middleware("http")
+    async def _security_middleware(request: Request, call_next):
+        host_header = (request.headers.get("host") or "").strip().lower()
+        host_only = host_header.rsplit(":", 1)[0] if (":" in host_header and not host_header.startswith("[")) else host_header
+        if host_only.startswith("[") and "]:" in host_header:
+            host_only = host_header.split("]:", 1)[0] + "]"
+
+        # 1. DNS Rebinding protection: enforce localhost Host header in local desktop mode
+        if enforce_localhost_host and host_only not in _LOCALHOST_HOSTS:
+            return JSONResponse({"detail": "Forbidden host header"}, status_code=403)
+
+        # 2. CSRF / Cross-Origin protection: verify Origin matches Host on API endpoints
+        path = request.url.path
+        origin = request.headers.get("origin")
+        if origin and (path.startswith("/api/") or path.startswith("/v1/")):
+            origin_netloc = (urlparse(origin).netloc or "").lower()
+            if origin_netloc and host_header and origin_netloc != host_header:
+                return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+
+        # 3. Local API token auth (protects all sensitive reads, writes, workflows, updater, OpenAI API)
+        is_public_path = (
+            path == "/"
+            or path.startswith("/static/")
+            or path.startswith("/api/models/avatar/")
+            or (path == "/api/status" and request.method == "GET")
+        )
+        if api_token and not is_public_path and not _is_authenticated_request(request):
+            return JSONResponse({"detail": "Missing or invalid X-Strata-Token"}, status_code=401)
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        ct = (response.headers.get("content-type") or "").lower()
+        if "text/html" in ct and "content-security-policy" not in {k.lower() for k in response.headers}:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "img-src 'self' data: blob:; "
+                "style-src 'self' 'unsafe-inline'; "
+                "script-src 'self'; "
+                "connect-src 'self'; "
+                "frame-src 'self' blob: data:; "
+                "object-src 'none'; "
+                "base-uri 'self'; "
+                "form-action 'self'"
+            )
+        return response
+
+    def _authorize_workspace_root(root_str: str) -> Path:
+        if _is_blocked_system_path(root_str):
+            raise HTTPException(status_code=403, detail="Access to system or network path is blocked")
+        resolved = Path(root_str).expanduser().resolve()
+        if strict_workspace_roots:
+            allowed = any(
+                resolved == base or base in resolved.parents
+                for base in allowed_workspace_roots
+            )
+            if not allowed:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Workspace folder is not registered. Bind it via /api/workspace/validate first.",
+                )
+        return resolved
+
+    def _tracker_admin_headers() -> dict[str, str]:
+        hdrs = _active_headers()
+        if tracker_admin_token:
+            hdrs["X-Tracker-Admin-Token"] = tracker_admin_token
+        return hdrs
+
+    def _seed_admin_headers(seed_url: str) -> dict[str, str]:
+        hdrs = _active_headers()
+        host = (urlparse(seed_url).hostname or "").lower()
+        if local_seed_admin_token and host in ("127.0.0.1", "localhost", "::1"):
+            hdrs["X-Seed-Admin-Token"] = local_seed_admin_token
+        return hdrs
+
+    async def _get_known_seed_urls() -> set[str]:
+        srv = _active_server()
+        if srv.get("transport") == "dht+stun":
+            return set()
+        try:
+            r = await _get_http().get(f"{srv['tracker_url']}/status", headers=_active_headers(), timeout=4.0)
+            if r.status_code == 200:
+                return {
+                    str(s.get("url") or "").strip().rstrip("/")
+                    for s in (r.json().get("seeds") or [])
+                    if s.get("url")
+                }
+        except Exception:
+            pass
+        return set()
 
     edge_holder: dict[str, EdgeModelInterface | None] = {"model": None}
     client_holder: dict[str, SwarmClient | None] = {"client": None}
@@ -825,8 +1013,21 @@ def create_ui_app(
         return sc
 
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+    async def index() -> Response:
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        if api_token:
+            meta_tag = f'  <meta name="strata-token" content="{api_token}" />\n'
+            html = html.replace("</head>", f"{meta_tag}</head>", 1)
+        resp = HTMLResponse(content=html)
+        if api_token:
+            resp.set_cookie(
+                key="strata_session",
+                value=api_token,
+                httponly=True,
+                samesite="strict",
+                path="/",
+            )
+        return resp
 
     @app.get("/api/servers")
     async def api_list_servers() -> dict[str, Any]:
@@ -842,6 +1043,8 @@ def create_ui_app(
         if not name or not url:
             raise HTTPException(status_code=422, detail="name and tracker_url are required")
         is_dht = url.startswith("dht://") or url.startswith("strata://dht/")
+        if not is_dht and not _is_safe_http_url(url):
+            raise HTTPException(status_code=422, detail="Invalid or disallowed tracker URL")
         sec = req.secret.strip() if req.secret and req.secret.strip() else None
         srv_id = f"srv-{uuid.uuid4().hex[:8]}"
         if is_dht:
@@ -974,7 +1177,8 @@ def create_ui_app(
         }
 
     @app.get("/api/status")
-    async def api_status() -> dict[str, Any]:
+    async def api_status(request: Request) -> dict[str, Any]:
+        authed = _is_authenticated_request(request)
         srv = _active_server()
         if srv.get("transport") == "dht+stun":
             dht_info = p2p_state.get("dht") or {}
@@ -1022,9 +1226,16 @@ def create_ui_app(
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
-        data["active_server"] = _public_server_view(srv)
-        data["servers"] = [_public_server_view(s) for s in servers]
-        data["cwd"] = str(Path.cwd())
+        if authed:
+            data["active_server"] = _public_server_view(srv)
+            data["servers"] = [_public_server_view(s) for s in servers]
+            data["cwd"] = str(Path.cwd())
+        else:
+            pub_srv = {k: v for k, v in _public_server_view(srv).items() if k != "invite"}
+            data["active_server"] = pub_srv
+            data["servers"] = [{k: v for k, v in _public_server_view(s).items() if k != "invite"} for s in servers]
+            data["cwd"] = ""
+        data["permission_mode"] = workspace_state["permission_mode"]
         data["update"] = {
             "status": update_state["status"],
             "current_version": update_state["current_version"],
@@ -1155,13 +1366,13 @@ def create_ui_app(
         update_task_holder["task"] = asyncio.create_task(_run_download_and_launch())
         return dict(update_state)
 
-    avatar_mem_cache: dict[str, tuple[bytes, str]] = {}
+    avatar_mem_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 
     @app.get("/api/models/avatar/{owner}")
     async def api_model_avatar(owner: str) -> Response:
         """Serve real official organization/user avatar from local HF bundle or live HuggingFace Hub."""
         clean_owner = re.sub(r"[^a-zA-Z0-9._-]+", "", owner.strip())
-        if not clean_owner:
+        if not clean_owner or clean_owner in (".", "..") or ".." in clean_owner:
             return FileResponse(STATIC_DIR / "strata-icon.svg", media_type="image/svg+xml")
 
         key = clean_owner.lower()
@@ -1205,14 +1416,23 @@ def create_ui_app(
                 if bundled.exists():
                     return FileResponse(bundled, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
 
-        # 2. Check in-memory cache
+        # 2. Check bounded LRU in-memory cache
         if key in avatar_mem_cache:
+            avatar_mem_cache.move_to_end(key)
             raw_bytes, mime = avatar_mem_cache[key]
-            return Response(content=raw_bytes, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+            return Response(
+                content=raw_bytes,
+                media_type=mime,
+                headers={
+                    "Cache-Control": "public, max-age=86400",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
 
-        # 3. Fetch real avatar directly from HuggingFace API (organization -> user fallback)
+        # 3. Fetch real avatar directly from HuggingFace API (strict SSRF & MIME allowlist)
         own_client = github_http_client_override is None
-        client = github_http_client_override or httpx.AsyncClient(timeout=6.0, follow_redirects=True)
+        client = github_http_client_override or httpx.AsyncClient(timeout=6.0, follow_redirects=False)
         try:
             avatar_url: str | None = None
             for endpoint in (
@@ -1227,11 +1447,24 @@ def create_ui_app(
             if avatar_url:
                 if avatar_url.startswith("/"):
                     avatar_url = f"https://huggingface.co{avatar_url}"
-                img_resp = await client.get(avatar_url, headers={"User-Agent": "Strata-Desktop/1.0"})
-                if img_resp.status_code == 200 and img_resp.content:
-                    mime = img_resp.headers.get("content-type", "image/webp").split(";")[0].strip()
-                    avatar_mem_cache[key] = (img_resp.content, mime)
-                    return Response(content=img_resp.content, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+                safe_avatar_url = _is_allowed_avatar_url(avatar_url)
+                if safe_avatar_url:
+                    img_resp = await client.get(safe_avatar_url, headers={"User-Agent": "Strata-Desktop/1.0"})
+                    if img_resp.status_code == 200 and img_resp.content and len(img_resp.content) <= _MAX_AVATAR_BYTES:
+                        mime = img_resp.headers.get("content-type", "image/webp").split(";")[0].strip().lower()
+                        if mime in _ALLOWED_AVATAR_MIMES:
+                            avatar_mem_cache[key] = (img_resp.content, mime)
+                            while len(avatar_mem_cache) > _MEM_CACHE_MAX:
+                                avatar_mem_cache.popitem(last=False)
+                            return Response(
+                                content=img_resp.content,
+                                media_type=mime,
+                                headers={
+                                    "Cache-Control": "public, max-age=86400",
+                                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                                    "X-Content-Type-Options": "nosniff",
+                                },
+                            )
         except Exception:
             pass
         finally:
@@ -1284,7 +1517,7 @@ def create_ui_app(
             )
         return {"models": items, "loading": dict(model_status)}
 
-    hf_config_cache: dict[str, dict[str, Any]] = {}
+    hf_config_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     async def _enrich_card_from_hf_config(client: httpx.AsyncClient, card: dict[str, Any]) -> None:
         repo = card.get("repo") or ""
@@ -1300,6 +1533,7 @@ def create_ui_app(
             return
         key = repo.lower()
         if key in hf_config_cache:
+            hf_config_cache.move_to_end(key)
             _apply_raw_config_to_card(card, hf_config_cache[key])
             return
         try:
@@ -1312,6 +1546,8 @@ def create_ui_app(
                 raw_cfg = cfg_r.json()
                 if isinstance(raw_cfg, dict):
                     hf_config_cache[key] = raw_cfg
+                    while len(hf_config_cache) > _MEM_CACHE_MAX:
+                        hf_config_cache.popitem(last=False)
                     _apply_raw_config_to_card(card, raw_cfg)
         except Exception:
             pass
@@ -1595,7 +1831,7 @@ def create_ui_app(
                     client = _get_http()
                     r = await client.delete(
                         f"{srv['tracker_url']}/manifests/{quote(model_id, safe='')}",
-                        headers=_active_headers(),
+                        headers=_tracker_admin_headers(),
                         timeout=4.0,
                     )
                     if r.status_code == 200 and r.json().get("removed"):
@@ -1613,6 +1849,10 @@ def create_ui_app(
     @app.post("/api/workflows/run")
     async def api_workflows_run(req: WorkflowRunRequest) -> StreamingResponse:
         sc = client_holder["client"]
+        safe_ws_root: str | None = None
+        if req.workspace_root:
+            safe_ws_root = str(_authorize_workspace_root(req.workspace_root))
+        allow_write = workspace_state["permission_mode"] != "readonly"
 
         async def _stream():
             try:
@@ -1620,9 +1860,10 @@ def create_ui_app(
                     nodes=req.nodes,
                     edges=req.edges,
                     swarm_client=sc,
-                    workspace_root=req.workspace_root,
+                    workspace_root=safe_ws_root,
                     skills_dir=skills_dir,
                     cache_dir=cache_dir,
+                    allow_write=allow_write,
                 ):
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             except Exception as exc:
@@ -1667,7 +1908,7 @@ def create_ui_app(
         )
         r.raise_for_status()
         data = r.json()
-        secret_flag = f" --secret {srv['secret']}" if srv.get("secret") else ""
+        secret_prefix = "STRATA_SWARM_SECRET=<your-room-secret> " if srv.get("secret") else ""
         model_name = hf_model
         try:
             st_r = await client.get(f"{srv['tracker_url']}/status", headers=_active_headers())
@@ -1679,8 +1920,8 @@ def create_ui_app(
         except Exception:
             pass
         data["join_command"] = (
-            f"python -m swarm_lm.seed_node --mode real --hf-model {model_name} "
-            f"--tracker {srv['tracker_url']} --layers {data['layer_start']}:{data['layer_end']}{secret_flag}"
+            f"{secret_prefix}python -m swarm_lm.seed_node --mode real --hf-model {model_name} "
+            f"--tracker {srv['tracker_url']} --layers {data['layer_start']}:{data['layer_end']}"
         )
         return data
 
@@ -1721,6 +1962,8 @@ def create_ui_app(
                 http_client=github_http_client_override,
             )
             return {"skill": skill}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Skill installation failed: {exc}") from exc
 
@@ -1771,23 +2014,40 @@ def create_ui_app(
     # Local Workspace IDE API (Project folders, file explorer, code viewer)
     # ------------------------------------------------------------------
 
+    @app.get("/api/workspace/permissions")
+    async def api_workspace_permissions_get() -> dict[str, str]:
+        return {"mode": workspace_state["permission_mode"]}
+
+    @app.post("/api/workspace/permissions")
+    async def api_workspace_permissions_set(req: WorkspacePermissionsRequest) -> dict[str, str]:
+        mode = str(req.mode or "").strip().lower()
+        if mode not in ("auto", "review", "readonly"):
+            raise HTTPException(status_code=422, detail="Invalid permission mode (expected auto, review, or readonly)")
+        workspace_state["permission_mode"] = mode
+        return {"mode": mode}
+
     @app.post("/api/workspace/validate")
     async def api_workspace_validate(req: WorkspacePathRequest) -> dict[str, Any]:
+        if _is_blocked_system_path(req.path):
+            raise HTTPException(status_code=403, detail="Access to system or network path is blocked")
         p = Path(req.path).expanduser().resolve()
         if not p.exists():
             if req.create_if_missing:
+                if workspace_state["permission_mode"] == "readonly":
+                    raise HTTPException(status_code=403, detail="Workspace is in read-only mode")
                 p.mkdir(parents=True, exist_ok=True)
             else:
-                raise HTTPException(status_code=404, detail=f"Folder does not exist: {p}")
+                raise HTTPException(status_code=404, detail="Folder does not exist")
         if not p.is_dir():
             raise HTTPException(status_code=422, detail="Path is not a directory")
+        allowed_workspace_roots.add(p)
         return {"path": str(p), "name": p.name or str(p)}
 
     @app.post("/api/workspace/open_folder")
     async def api_workspace_open_folder(req: WorkspacePathRequest) -> dict[str, Any]:
-        p = Path(req.path).expanduser().resolve()
+        p = _authorize_workspace_root(req.path)
         if not p.exists() or not p.is_dir():
-            raise HTTPException(status_code=404, detail=f"Folder not found: {p}")
+            raise HTTPException(status_code=404, detail="Folder not found")
         try:
             if sys.platform == "win32":
                 os.startfile(str(p))  # type: ignore[attr-defined]
@@ -1796,12 +2056,12 @@ def create_ui_app(
             else:
                 subprocess.Popen(["xdg-open", str(p)])
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Could not open folder: {exc}") from exc
+            raise HTTPException(status_code=500, detail="Could not open folder") from exc
         return {"opened": True, "path": str(p)}
 
     @app.get("/api/workspace/tree")
     async def api_workspace_tree(path: str = Query(...)) -> dict[str, Any]:
-        root = Path(path).expanduser().resolve()
+        root = _authorize_workspace_root(path)
         if not root.exists() or not root.is_dir():
             raise HTTPException(status_code=404, detail="Workspace directory not found")
         return {"root": str(root), "entries": _scan_workspace_tree(root)}
@@ -1881,18 +2141,28 @@ def create_ui_app(
 
     @app.get("/api/workspace/raw")
     async def api_workspace_raw(root: str = Query(...), rel: str = Query(...)) -> FileResponse:
-        target = _safe_resolve_under(Path(root), rel)
+        safe_root = _authorize_workspace_root(root)
+        target = _safe_resolve_under(safe_root, rel)
         if not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="File not found")
         size = target.stat().st_size
         if size > 25 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="File exceeds 25 MB raw preview limit")
         mime, _ = mimetypes.guess_type(str(target))
-        return FileResponse(target, media_type=mime or "application/octet-stream")
+        # Sandbox CSP ensures .html/.svg served from workspace can NEVER execute JS in Strata's origin
+        return FileResponse(
+            target,
+            media_type=mime or "application/octet-stream",
+            headers={
+                "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'none'; script-src 'none'; sandbox",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/api/workspace/file")
     async def api_workspace_file(root: str = Query(...), rel: str = Query(...)) -> dict[str, Any]:
-        target = _safe_resolve_under(Path(root), rel)
+        safe_root = _authorize_workspace_root(root)
+        target = _safe_resolve_under(safe_root, rel)
         if not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="File not found")
         size = target.stat().st_size
@@ -1959,7 +2229,10 @@ def create_ui_app(
 
     @app.post("/api/workspace/save_file")
     async def api_workspace_save_file(req: WorkspaceSaveFileRequest) -> dict[str, Any]:
-        target = _safe_resolve_under(Path(req.root), req.rel)
+        if workspace_state["permission_mode"] == "readonly":
+            raise HTTPException(status_code=403, detail="Workspace is in read-only mode — saving files is blocked")
+        safe_root = _authorize_workspace_root(req.root)
+        target = _safe_resolve_under(safe_root, req.rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(req.content, encoding="utf-8")
         return {"saved": True, "rel": req.rel, "bytes": len(req.content.encode("utf-8"))}
@@ -2073,14 +2346,21 @@ def create_ui_app(
 
     @app.post("/api/seed/config")
     async def api_seed_config(req: SeedConfigRequest) -> dict[str, Any]:
+        clean_url = _is_safe_http_url(req.url)
+        if not clean_url:
+            raise HTTPException(status_code=422, detail="Invalid seed URL")
+        clean_url = clean_url.rstrip("/")
+        known = await _get_known_seed_urls()
+        if clean_url not in known:
+            raise HTTPException(status_code=403, detail="Seed URL is not registered on the active tracker")
         params: dict[str, Any] = {}
         if req.power_limit_pct is not None:
             params["power_limit_pct"] = req.power_limit_pct
         client = _get_http()
         r = await client.post(
-            f"{req.url.rstrip('/')}/admin/config",
+            f"{clean_url}/admin/config",
             params=params,
-            headers=_active_headers(),
+            headers=_seed_admin_headers(clean_url),
         )
         r.raise_for_status()
         return r.json()
@@ -2092,18 +2372,28 @@ def create_ui_app(
     @app.post("/api/cache/clear")
     async def api_cache_clear(req: CacheClearRequest | None = None) -> dict[str, Any]:
         target_model = req.model_name if req else None
-        return clear_model_cache(cache_dir=cache_dir, model_name=target_model)
+        try:
+            return clear_model_cache(cache_dir=cache_dir, model_name=target_model)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/node/stop")
     async def api_node_stop(req: NodeStopRequest) -> dict[str, Any]:
         stopped_urls: list[str] = []
+        known = await _get_known_seed_urls()
         client = _get_http()
         for url in req.seed_urls or []:
+            clean_url = _is_safe_http_url(url)
+            if not clean_url:
+                continue
+            clean_url = clean_url.rstrip("/")
+            if clean_url not in known:
+                continue
             try:
                 r = await client.post(
-                    f"{url.rstrip('/')}/admin/toggle_offline",
+                    f"{clean_url}/admin/toggle_offline",
                     params={"offline": True},
-                    headers=_active_headers(),
+                    headers=_seed_admin_headers(clean_url),
                 )
                 if r.status_code < 400:
                     stopped_urls.append(url)
@@ -2134,13 +2424,20 @@ def create_ui_app(
     @app.post("/api/node/resume")
     async def api_node_resume(req: NodeResumeRequest) -> dict[str, Any]:
         resumed_urls: list[str] = []
+        known = await _get_known_seed_urls()
         client = _get_http()
         for url in req.seed_urls or []:
+            clean_url = _is_safe_http_url(url)
+            if not clean_url:
+                continue
+            clean_url = clean_url.rstrip("/")
+            if clean_url not in known:
+                continue
             try:
                 r = await client.post(
-                    f"{url.rstrip('/')}/admin/toggle_offline",
+                    f"{clean_url}/admin/toggle_offline",
                     params={"offline": False},
-                    headers=_active_headers(),
+                    headers=_seed_admin_headers(clean_url),
                 )
                 if r.status_code < 400:
                     resumed_urls.append(url)
@@ -2162,16 +2459,21 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=["real", "demo"], default="real")
     parser.add_argument("--hf-model", default=DEFAULT_HF_MODEL)
     parser.add_argument("--dtype", choices=["float16", "float32", "int8"], default="float16")
-    parser.add_argument("--secret", default=None)
+    parser.add_argument("--secret", default=None, help="Swarm secret (prefer STRATA_SWARM_SECRET env var)")
     args = parser.parse_args()
 
+    api_tok = os.environ.get("STRATA_API_TOKEN") or secrets.token_urlsafe(32)
+    secret_val = args.secret or os.environ.get("STRATA_SWARM_SECRET")
     uvicorn.run(
         create_ui_app(
             tracker_url=args.tracker,
             mode=args.mode,
             hf_model=args.hf_model,
             tensor_dtype=args.dtype,
-            secret=args.secret,
+            secret=secret_val,
+            api_token=api_tok,
+            strict_workspace_roots=True,
+            enforce_localhost_host=(args.host in ("127.0.0.1", "localhost", "::1")),
         ),
         host=args.host,
         port=args.port,
