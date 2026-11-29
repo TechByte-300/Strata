@@ -987,14 +987,18 @@ class HFLayerSlice:
         cache_dir: str | Path | None = None,
         progress_cb: Callable[[int, int, str], None] | None = None,
         log_cb: Callable[[str], None] | None = None,
+        weight_quant: str = "none",
     ) -> None:
         from transformers import AutoConfig, AutoModelForCausalLM
+
+        from swarm_lm.quantization import quantize_module_weights
 
         self.device = device
         self.param_dtype = torch.float16 if device != "cpu" else torch.float32
         self.layer_start = layer_start
         self.layer_end = layer_end
         self.model_name = model_name
+        self.weight_quant = str(weight_quant or "none").strip().lower()
 
         layer_prefixes = [f"model.layers.{i}." for i in range(layer_start, layer_end)]
         local_dir, weight_map = download_hf_shards(
@@ -1040,6 +1044,7 @@ class HFLayerSlice:
         self.layers = selected
         del skeleton
 
+        self.quant_stats = quantize_module_weights(self.layers, weight_quant=self.weight_quant)
         self.layers.eval()
         self._caches: SessionCacheManager[Any] = SessionCacheManager(
             max_sessions=max_sessions, ttl_seconds=ttl_seconds

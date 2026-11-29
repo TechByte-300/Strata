@@ -94,6 +94,7 @@ class InProcessCluster:
         include_backup: bool | None = None,
         latency_ms: float = 0.0,
         dtype: str = "float16",
+        weight_quant: str = "none",
         db_path: Path | None = None,
         secret: str | None = None,
     ) -> None:
@@ -110,6 +111,7 @@ class InProcessCluster:
         self.include_backup = (mode == "demo") if include_backup is None else bool(include_backup)
         self.latency_ms = max(0.0, latency_ms)
         self.dtype = dtype
+        self.weight_quant = weight_quant
         self.db_path = db_path
         self.secret = secret or os.environ.get("STRATA_SWARM_SECRET")
         self.api_token = os.environ.get("STRATA_API_TOKEN") or secrets.token_urlsafe(32)
@@ -381,6 +383,7 @@ class InProcessCluster:
                     device=device,
                     progress_cb=_make_progress_cb(base_p, span_p, f"Shard {idx}/{total_slices}"),
                     log_cb=self._append_load_log,
+                    weight_quant=self.weight_quant,
                 )
                 rt = SeedRuntime(
                     node_id=node_id,
@@ -594,6 +597,12 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--ui-port", type=int, default=8080)
     parser.add_argument("--dtype", choices=["float16", "float32", "int8"], default="float16")
+    parser.add_argument(
+        "--weight-quant",
+        choices=["none", "int8", "nf4"],
+        default="none",
+        help="Optional seed weight quantization (default: none — full FP16/FP32)",
+    )
     parser.add_argument("--db", default="tracker_state.db", help="SQLite DB for tracker quotas")
     parser.add_argument("--secret", default=None, help="Optional X-Swarm-Secret room key")
     parser.add_argument(
@@ -626,6 +635,7 @@ def main() -> None:
         num_seeds=args.num_seeds,
         latency_ms=args.latency_ms,
         dtype=args.dtype,
+        weight_quant=args.weight_quant,
         db_path=app_dir / args.db,
         secret=args.secret,
     )
