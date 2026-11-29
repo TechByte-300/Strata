@@ -56,14 +56,14 @@ def main() -> None:
     os.environ["HF_HOME"] = str(hf_cache_dir)
 
     if args.mode == "real":
-        print(f"[SwarmLM] Проверяю/скачиваю модель {args.hf_model} в {hf_cache_dir} ...")
-        from huggingface_hub import snapshot_download
+        print(f"[Strata] Читаю конфиг модели {args.hf_model} (без скачивания всех весов) ...")
+        from huggingface_hub import hf_hub_download
         from transformers import AutoConfig
 
-        local_dir = snapshot_download(repo_id=args.hf_model)
-        cfg = AutoConfig.from_pretrained(local_dir)
+        cfg_path = hf_hub_download(repo_id=args.hf_model, filename="config.json")
+        cfg = AutoConfig.from_pretrained(Path(cfg_path).parent)
         num_layers = int(cfg.num_hidden_layers)
-        print(f"[SwarmLM] Модель готова: {num_layers} слоёв, ленивая загрузка safetensors активна.")
+        print(f"[Strata] Модель готова: {num_layers} слоёв, точечная многопоточная загрузка шардов активна.")
     else:
         num_layers = 6
 

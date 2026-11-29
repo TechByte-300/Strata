@@ -285,8 +285,11 @@
           <div class="container">
             <div class="panel-header">
               <div>
-                <h2>My Node &amp; Contribution</h2>
-                <p class="subtitle">Share spare resources and earn quotas for steady uptime.</p>
+                <h2 data-i18n="node_title">My Node &amp; Contribution</h2>
+                <p class="subtitle" data-i18n="node_sub">Share spare resources and earn quotas for steady uptime.</p>
+              </div>
+              <div class="header-actions">
+                <button id="btn-leave-node" class="btn danger-outline" data-i18n="leave_node">Stop / Leave Node</button>
               </div>
             </div>
 
@@ -415,7 +418,26 @@
               </div>
               <input type="checkbox" id="set-autostart" />
             </div>
-            <div class="info-box">Weights cache directory: <code>C:\Projects\swarm-lm\.hf_cache</code></div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title" data-i18n="ask_delete_weights_title">Ask to delete weights when leaving node</div>
+                <div class="setting-desc" data-i18n="ask_delete_weights_desc">Show a checkbox to free downloaded layer shards when stopping My Node</div>
+              </div>
+              <input type="checkbox" id="set-ask-delete-weights" checked />
+            </div>
+            <div class="info-box" style="margin-top:14px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
+                <div>
+                  <strong data-i18n="cache_title">Model Weights Cache</strong>
+                  <span id="cache-total-size" class="mono" style="margin-left:8px;color:var(--accent);">0 B</span>
+                </div>
+                <button type="button" id="btn-clear-cache" class="btn danger-outline xs" data-i18n="clear_cache">Clear cache</button>
+              </div>
+              <div class="muted" style="font-size:12px;margin-bottom:6px;">
+                <code id="cache-dir-path">~/.cache/strata/models</code>
+              </div>
+              <div id="cache-models-list" style="display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
+            </div>
           </div>
 
           <div id="set-sec-resources" class="settings-section">
@@ -685,6 +707,35 @@
           <button type="submit" class="btn primary">Save</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Leave / Stop Node -->
+  <div id="modal-leave-node" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 data-i18n="leave_node_title">Stop Seed Node?</h3>
+        <button class="close-btn-lg" data-close-modal="modal-leave-node" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="subtitle" data-i18n="leave_node_sub">Your node will go offline and stop serving model layers to the swarm.</p>
+        <label class="setting-row" style="margin-top:14px;cursor:pointer;">
+          <div>
+            <div class="setting-title" data-i18n="delete_weights_chk">Also delete downloaded layer weights from disk</div>
+            <div class="setting-desc">
+              <span data-i18n="cache_free_hint">Currently cached:</span>
+              <strong id="leave-node-cache-size" class="mono">0 B</strong>
+            </div>
+          </div>
+          <input type="checkbox" id="chk-delete-weights-on-leave" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="modal-leave-node" data-i18n="cancel">Cancel</button>
+          <button type="button" id="btn-confirm-leave-node" class="btn danger" data-i18n="confirm_leave_node">Stop Node</button>
+        </div>
+      </div>
     </div>
   </div>
 

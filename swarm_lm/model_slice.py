@@ -6,8 +6,11 @@ import hashlib
 import inspect
 import json
 import math
+import os
+import shutil
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Generic, Protocol, TypeVar
 
@@ -288,6 +291,286 @@ class TinyLayerSlice:
 
 
 # ---------------------------------------------------------------------------
+# Strata Model Cache & Selective Shard Downloader (downloads ONLY needed shards!)
+# ---------------------------------------------------------------------------
+
+_OPTIONAL_TOKENIZER_FILES = (
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.model",
+    "added_tokens.json",
+    "generation_config.json",
+)
+
+
+def _format_bytes(num_bytes: int) -> str:
+    val = float(max(0, num_bytes))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+        val /= 1024.0
+    return f"{val:.1f} TB"
+
+
+def get_model_cache_dir(cache_dir: str | Path | None = None) -> Path:
+    if cache_dir is not None:
+        return Path(cache_dir).expanduser().resolve()
+    env_dir = os.environ.get("STRATA_CACHE_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return (Path.home() / ".cache" / "strata" / "models").resolve()
+
+
+def _model_slug(model_name: str) -> str:
+    return model_name.strip().replace("/", "--").replace("\\", "--")
+
+
+def select_required_shards(weight_map: dict[str, str], needed_keys: list[str]) -> list[str]:
+    """Return sorted unique shard filenames containing at least one tensor in needed_keys."""
+    needed = set(needed_keys)
+    return sorted({shard for tensor_name, shard in weight_map.items() if tensor_name in needed})
+
+
+def get_cache_stats(cache_dir: str | Path | None = None) -> dict[str, Any]:
+    """Inspect downloaded model shards in Strata's local cache directory."""
+    root = get_model_cache_dir(cache_dir)
+    models: list[dict[str, Any]] = []
+    total_bytes = 0
+
+    if root.exists():
+        for entry in sorted(root.iterdir()):
+            if not entry.is_dir():
+                continue
+            mbytes = 0
+            file_count = 0
+            shard_count = 0
+            for f in entry.rglob("*"):
+                if f.is_file():
+                    file_count += 1
+                    try:
+                        mbytes += f.stat().st_size
+                    except OSError:
+                        pass
+                    if f.suffix == ".safetensors":
+                        shard_count += 1
+            total_bytes += mbytes
+            models.append(
+                {
+                    "name": entry.name.replace("--", "/"),
+                    "slug": entry.name,
+                    "path": str(entry),
+                    "bytes": mbytes,
+                    "human": _format_bytes(mbytes),
+                    "shard_count": shard_count,
+                    "file_count": file_count,
+                }
+            )
+
+    return {
+        "cache_dir": str(root),
+        "total_bytes": total_bytes,
+        "total_mb": round(total_bytes / (1024 * 1024), 2),
+        "total_human": _format_bytes(total_bytes),
+        "models": models,
+    }
+
+
+def clear_model_cache(
+    cache_dir: str | Path | None = None,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Delete downloaded weights from Strata's cache (all models or a single model)."""
+    before = get_cache_stats(cache_dir)
+    root = get_model_cache_dir(cache_dir)
+
+    if root.exists():
+        if model_name:
+            target = root / _model_slug(model_name)
+            if target.exists() and target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+        else:
+            for entry in list(root.iterdir()):
+                if entry.is_dir():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    try:
+                        entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    after = get_cache_stats(cache_dir)
+    freed = max(0, before["total_bytes"] - after["total_bytes"])
+    return {
+        "cleared": True,
+        "freed_bytes": freed,
+        "freed_human": _format_bytes(freed),
+        "cache": after,
+    }
+
+
+def _download_file_parallel(
+    url: str,
+    dest: Path,
+    workers: int = 8,
+    chunk_size: int = 8 * 1024 * 1024,
+    headers: dict[str, str] | None = None,
+    transport: Any | None = None,
+) -> Path:
+    """Download a file directly to disk using multi-threaded HTTP Range requests (minimal RAM)."""
+    import httpx
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req_headers = dict(headers or {})
+
+    client_kwargs: dict[str, Any] = {"follow_redirects": True, "timeout": 60.0}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    with httpx.Client(**client_kwargs) as client:
+        head = client.head(url, headers=req_headers)
+        head.raise_for_status()
+        total_size = int(head.headers.get("content-length") or 0)
+        accepts_ranges = "bytes" in (head.headers.get("accept-ranges") or "").lower()
+
+        if dest.exists() and total_size > 0 and dest.stat().st_size == total_size:
+            return dest
+
+        part = dest.with_suffix(dest.suffix + ".part")
+        if accepts_ranges and total_size >= chunk_size * 2 and workers > 1:
+            # Pre-allocate target file so each worker writes directly to its offset on disk
+            with open(part, "wb") as f:
+                f.truncate(total_size)
+
+            ranges: list[tuple[int, int]] = []
+            offset = 0
+            while offset < total_size:
+                end = min(offset + chunk_size - 1, total_size - 1)
+                ranges.append((offset, end))
+                offset = end + 1
+
+            def _fetch_range(byte_range: tuple[int, int]) -> None:
+                start, end = byte_range
+                hdrs = {**req_headers, "Range": f"bytes={start}-{end}"}
+                with httpx.Client(**client_kwargs) as worker_client:
+                    with worker_client.stream("GET", url, headers=hdrs) as resp:
+                        resp.raise_for_status()
+                        with open(part, "r+b") as wf:
+                            wf.seek(start)
+                            for data in resp.iter_bytes(chunk_size=1024 * 1024):
+                                if data:
+                                    wf.write(data)
+
+            with ThreadPoolExecutor(max_workers=min(workers, len(ranges))) as pool:
+                list(pool.map(_fetch_range, ranges))
+        else:
+            with client.stream("GET", url, headers=req_headers) as resp:
+                resp.raise_for_status()
+                with open(part, "wb") as wf:
+                    for data in resp.iter_bytes(chunk_size=1024 * 1024):
+                        if data:
+                            wf.write(data)
+
+    part.replace(dest)
+    return dest
+
+
+def _download_hf_shard_fast(
+    repo_id: str,
+    filename: str,
+    local_dir: Path,
+    workers: int = 8,
+) -> Path:
+    """Download a single HF shard using multi-threaded HTTP Range, with hf_hub_download fallback."""
+    import huggingface_hub
+
+    dest = local_dir / filename
+    hf_hub_url = getattr(huggingface_hub, "hf_hub_url", None)
+    if hf_hub_url is not None and workers > 1:
+        try:
+            url = hf_hub_url(repo_id=repo_id, filename=filename)
+            token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+            headers = {"Authorization": f"Bearer {token}"} if token else None
+            return _download_file_parallel(url=url, dest=dest, workers=workers, headers=headers)
+        except Exception:
+            pass
+
+    return Path(huggingface_hub.hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(local_dir)))
+
+
+def download_hf_shards(
+    model_name: str,
+    key_prefixes: list[str],
+    include_tokenizer: bool = False,
+    cache_dir: str | Path | None = None,
+    download_workers: int | None = None,
+) -> tuple[Path, dict[str, Path] | None]:
+    """Download ONLY config + required safetensors shards using multi-threaded HTTP Range downloads."""
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    workers = download_workers or int(os.environ.get("STRATA_DOWNLOAD_WORKERS", "8"))
+    local_dir = get_model_cache_dir(cache_dir) / _model_slug(model_name)
+    local_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Always download config.json
+    hf_hub_download(repo_id=model_name, filename="config.json", local_dir=str(local_dir))
+
+    # 2. Download tokenizer files only for client edge model
+    if include_tokenizer:
+        for fname in _OPTIONAL_TOKENIZER_FILES:
+            try:
+                hf_hub_download(repo_id=model_name, filename=fname, local_dir=str(local_dir))
+            except Exception:
+                pass
+
+    # 3. Try sharded safetensors index first — fetch ONLY shards containing key_prefixes in parallel!
+    try:
+        idx_path = Path(
+            hf_hub_download(
+                repo_id=model_name,
+                filename="model.safetensors.index.json",
+                local_dir=str(local_dir),
+            )
+        )
+        data = json.loads(idx_path.read_text(encoding="utf-8"))
+        weight_map: dict[str, str] = data.get("weight_map", {})
+        needed_keys = [k for k in weight_map if any(k.startswith(p) for p in key_prefixes)]
+        required_shards = select_required_shards(weight_map, needed_keys)
+        for shard_name in required_shards:
+            _download_hf_shard_fast(
+                repo_id=model_name,
+                filename=shard_name,
+                local_dir=local_dir,
+                workers=workers,
+            )
+        resolved = {k: local_dir / v for k, v in weight_map.items() if v in required_shards}
+        return local_dir, resolved
+    except Exception:
+        pass
+
+    # 4. Fallback for single-file safetensors models (e.g. SmolLM2-135M)
+    try:
+        single_path = _download_hf_shard_fast(
+            repo_id=model_name,
+            filename="model.safetensors",
+            local_dir=local_dir,
+            workers=workers,
+        )
+        from safetensors import safe_open
+
+        with safe_open(str(single_path), framework="pt", device="cpu") as f:
+            return local_dir, {k: single_path for k in f.keys()}
+    except Exception:
+        pass
+
+    # 5. Final fallback for legacy non-safetensors checkpoints
+    snap_dir = Path(snapshot_download(repo_id=model_name, local_dir=str(local_dir)))
+    return snap_dir, _resolve_safetensors_map(snap_dir)
+
+
+# ---------------------------------------------------------------------------
 # Lazy Safetensors HuggingFace Loader (loads ONLY requested layers into RAM!)
 # ---------------------------------------------------------------------------
 
@@ -364,20 +647,26 @@ class HFEdgeModel:
         model_name: str = "HuggingFaceTB/SmolLM2-135M-Instruct",
         device: str = "cpu",
         tensor_dtype: str = "int8",
+        cache_dir: str | Path | None = None,
     ) -> None:
-        from huggingface_hub import snapshot_download
         from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
         self.device = device
         self.param_dtype = torch.float16 if device != "cpu" else torch.float32
         self.tensor_dtype = tensor_dtype
+        self.model_name = model_name
 
-        local_dir = Path(snapshot_download(repo_id=model_name))
+        edge_prefixes = ["model.embed_tokens.", "model.norm.", "lm_head."]
+        local_dir, weight_map = download_hf_shards(
+            model_name=model_name,
+            key_prefixes=edge_prefixes,
+            include_tokenizer=True,
+            cache_dir=cache_dir,
+        )
         config = AutoConfig.from_pretrained(local_dir)
         self.tokenizer = AutoTokenizer.from_pretrained(local_dir)
         self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)
 
-        weight_map = _resolve_safetensors_map(local_dir)
         if weight_map is not None:
             with torch.device("meta"):
                 skeleton = AutoModelForCausalLM.from_config(config)
@@ -470,20 +759,26 @@ class HFLayerSlice:
         device: str = "cpu",
         max_sessions: int = 32,
         ttl_seconds: float = 300.0,
+        cache_dir: str | Path | None = None,
     ) -> None:
-        from huggingface_hub import snapshot_download
         from transformers import AutoConfig, AutoModelForCausalLM
 
         self.device = device
         self.param_dtype = torch.float16 if device != "cpu" else torch.float32
         self.layer_start = layer_start
         self.layer_end = layer_end
+        self.model_name = model_name
 
-        local_dir = Path(snapshot_download(repo_id=model_name))
+        layer_prefixes = [f"model.layers.{i}." for i in range(layer_start, layer_end)]
+        local_dir, weight_map = download_hf_shards(
+            model_name=model_name,
+            key_prefixes=layer_prefixes,
+            include_tokenizer=False,
+            cache_dir=cache_dir,
+        )
         config = AutoConfig.from_pretrained(local_dir)
         self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)
 
-        weight_map = _resolve_safetensors_map(local_dir)
         if weight_map is not None:
             with torch.device("meta"):
                 skeleton = AutoModelForCausalLM.from_config(config)

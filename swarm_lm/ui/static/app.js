@@ -23,6 +23,7 @@ const DEFAULT_SETTINGS = {
   temp: 0.7,
   rep: 1.15,
   dht: true,
+  askDeleteWeights: true,
 };
 
 const I18N = {
@@ -69,6 +70,17 @@ const I18N = {
     online: "online",
     offline: "offline",
     quota_prefix: "Quota",
+    leave_node: "Stop / Leave Node",
+    leave_node_title: "Stop Seed Node?",
+    leave_node_sub: "Your node will go offline and stop serving model layers to the swarm.",
+    delete_weights_chk: "Also delete downloaded layer weights from disk",
+    cache_free_hint: "Currently cached:",
+    cancel: "Cancel",
+    confirm_leave_node: "Stop Node",
+    cache_title: "Model Weights Cache",
+    clear_cache: "Clear cache",
+    ask_delete_weights_title: "Ask to delete weights when leaving node",
+    ask_delete_weights_desc: "Show a checkbox to free downloaded layer shards when stopping My Node",
   },
   ru: {
     invite: "Пригласить",
@@ -113,6 +125,17 @@ const I18N = {
     online: "онлайн",
     offline: "офлайн",
     quota_prefix: "Квота",
+    leave_node: "Выйти из ноды",
+    leave_node_title: "Выйти из сид-ноды?",
+    leave_node_sub: "Ваша нода перейдёт в офлайн и перестанет раздавать слои модели в сеть.",
+    delete_weights_chk: "Также удалить скачанные веса слоёв с диска",
+    cache_free_hint: "Сейчас в кэше:",
+    cancel: "Отмена",
+    confirm_leave_node: "Остановить ноду",
+    cache_title: "Кэш весов моделей",
+    clear_cache: "Очистить кэш",
+    ask_delete_weights_title: "Предлагать удалять веса при выходе из ноды",
+    ask_delete_weights_desc: "Показывать галку очистки скачанных шардов при остановке «Моего узла»",
   },
 };
 
@@ -209,6 +232,8 @@ function populateSettingsModal() {
   document.getElementById("set-temp").value = appSettings.temp;
   document.getElementById("set-rep").value = appSettings.rep;
   document.getElementById("set-dht").checked = !!appSettings.dht;
+  const askDel = document.getElementById("set-ask-delete-weights");
+  if (askDel) askDel.checked = appSettings.askDeleteWeights !== false;
 }
 const DEFAULT_SKILLS = [
   {
@@ -1520,9 +1545,130 @@ document.getElementById("btn-apply-limits").addEventListener("click", async () =
   refreshStatus();
 });
 
+// Model Weights Cache & Leave Node Modal
+let lastCacheStats = null;
+
+async function refreshCacheStats() {
+  try {
+    const resp = await fetch("/api/cache");
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    lastCacheStats = data;
+    const pathEl = document.getElementById("cache-dir-path");
+    const sizeEl = document.getElementById("cache-total-size");
+    const leaveSizeEl = document.getElementById("leave-node-cache-size");
+    const listEl = document.getElementById("cache-models-list");
+    if (pathEl) pathEl.textContent = data.cache_dir || "~/.cache/strata/models";
+    if (sizeEl) sizeEl.textContent = data.total_human || "0 B";
+    if (leaveSizeEl) leaveSizeEl.textContent = data.total_human || "0 B";
+    if (listEl) {
+      if (!data.models || !data.models.length) {
+        listEl.innerHTML = `<span class="muted">${appSettings.lang === "ru" ? "Кэш пуст — веса моделей не скачаны." : "Cache is empty — no model shards stored."}</span>`;
+      } else {
+        listEl.innerHTML = data.models
+          .map(
+            (m) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:8px;background:rgba(255,255,255,0.03);">
+            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.name)}</span>
+            <span style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <span class="muted mono">${escapeHtml(m.human)} (${m.shard_count} shards)</span>
+              <button type="button" class="btn danger-outline xs" data-clear-model="${escapeHtml(m.name)}">×</button>
+            </span>
+          </div>`
+          )
+          .join("");
+        listEl.querySelectorAll("[data-clear-model]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const name = btn.dataset.clearModel;
+            const r = await fetch("/api/cache/clear", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model_name: name }),
+            });
+            const res = await r.json();
+            await refreshCacheStats();
+            showToast(
+              appSettings.lang === "ru"
+                ? `Удалены веса ${name} (освобождено ${res.freed_human})`
+                : `Deleted ${name} weights (freed ${res.freed_human})`
+            );
+          });
+        });
+      }
+    }
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function stopLocalNode(deleteWeights) {
+  const seedUrls = lastStatus && Array.isArray(lastStatus.seeds) ? lastStatus.seeds.map((s) => s.url) : [];
+  const resp = await fetch("/api/node/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delete_weights: !!deleteWeights, seed_urls: seedUrls }),
+  });
+  const res = await resp.json();
+  await refreshCacheStats();
+  refreshStatus();
+  if (res.deleted_weights) {
+    showToast(
+      appSettings.lang === "ru"
+        ? `Нода остановлена, кэш очищен (освобождено ${res.freed_human})`
+        : `Node stopped and weights deleted (freed ${res.freed_human})`
+    );
+  } else {
+    showToast(appSettings.lang === "ru" ? "Нода остановлена (веса сохранены в кэше)" : "Node stopped (weights kept in cache)");
+  }
+}
+
+const btnClearCache = document.getElementById("btn-clear-cache");
+if (btnClearCache) {
+  btnClearCache.addEventListener("click", async () => {
+    const resp = await fetch("/api/cache/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const res = await resp.json();
+    await refreshCacheStats();
+    showToast(
+      appSettings.lang === "ru"
+        ? `Кэш очищен (освобождено ${res.freed_human})`
+        : `Cache cleared (freed ${res.freed_human})`
+    );
+  });
+}
+
+const btnLeaveNode = document.getElementById("btn-leave-node");
+if (btnLeaveNode) {
+  btnLeaveNode.addEventListener("click", async () => {
+    if (appSettings.askDeleteWeights === false) {
+      await stopLocalNode(false);
+      return;
+    }
+    await refreshCacheStats();
+    const chk = document.getElementById("chk-delete-weights-on-leave");
+    if (chk) chk.checked = false;
+    openModal("modal-leave-node");
+  });
+}
+
+const btnConfirmLeave = document.getElementById("btn-confirm-leave-node");
+if (btnConfirmLeave) {
+  btnConfirmLeave.addEventListener("click", async () => {
+    const chk = document.getElementById("chk-delete-weights-on-leave");
+    const del = !!(chk && chk.checked);
+    closeModal("modal-leave-node");
+    await stopLocalNode(del);
+  });
+}
+
 // Settings Modal events
 document.getElementById("btn-open-settings").addEventListener("click", () => {
   populateSettingsModal();
+  refreshCacheStats();
   openModal("modal-settings");
 });
 
@@ -1600,6 +1746,9 @@ document.getElementById("btn-save-settings").addEventListener("click", () => {
     temp: parseFloat(document.getElementById("set-temp").value) || 0.7,
     rep: parseFloat(document.getElementById("set-rep").value) || 1.15,
     dht: document.getElementById("set-dht").checked,
+    askDeleteWeights: document.getElementById("set-ask-delete-weights")
+      ? document.getElementById("set-ask-delete-weights").checked
+      : true,
   };
   saveSettings();
   applySettingsToUI();

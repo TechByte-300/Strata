@@ -23,7 +23,7 @@ namespace StrataInstaller
 
         public InstallerForm()
         {
-            Text = "Strata 0.1.0 Setup";
+            Text = "Strata 0.1.4 Setup";
             ClientSize = new Size(520, 390);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -43,7 +43,7 @@ namespace StrataInstaller
 
             var subtitle = new Label
             {
-                Text = "Decentralized P2P distributed LLM client (v0.1.0)",
+                Text = "Decentralized P2P distributed LLM client (v0.1.4)",
                 Font = new Font("Segoe UI", 9f),
                 Location = new Point(25, 50),
                 AutoSize = true,
@@ -252,7 +252,7 @@ namespace StrataInstaller
             SetStatus("Setting up Python environment and shortcuts...", 45);
 
             string psScript = Path.Combine(targetDir, "installer", "install_strata.ps1");
-            string deskFlag = desktopShortcut ? "-CreateDesktopShortcut" : "-CreateDesktopShortcut:$false";
+            string deskFlag = desktopShortcut ? "" : "-NoDesktopShortcut";
             string skipFlag = launchAfter ? "" : "-SkipLaunch";
 
             var psi = new ProcessStartInfo

@@ -17,7 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from swarm_lm.client import SwarmClient
-from swarm_lm.model_slice import EdgeModelInterface, HFEdgeModel, TinyEdgeModel
+from swarm_lm.model_slice import (
+    EdgeModelInterface,
+    HFEdgeModel,
+    TinyEdgeModel,
+    clear_model_cache,
+    get_cache_stats,
+)
 from swarm_lm.p2p_discovery import (
     DEFAULT_DHT_BOOTSTRAPS,
     DEFAULT_STUN_SERVERS,
@@ -101,6 +107,16 @@ class P2PProbeRequest(BaseModel):
     timeout_sec: float = 2.0
 
 
+class CacheClearRequest(BaseModel):
+    model_name: str | None = None
+
+
+class NodeStopRequest(BaseModel):
+    delete_weights: bool = False
+    model_name: str | None = None
+    seed_urls: list[str] | None = None
+
+
 def create_ui_app(
     tracker_url: str = "http://127.0.0.1:5000",
     mode: str = "demo",
@@ -109,6 +125,7 @@ def create_ui_app(
     secret: str | None = None,
     edge_model_override: EdgeModelInterface | None = None,
     http_client_override: httpx.AsyncClient | None = None,
+    cache_dir: str | Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Strata Desktop UI")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -548,6 +565,52 @@ def create_ui_app(
         )
         r.raise_for_status()
         return r.json()
+
+    @app.get("/api/cache")
+    async def api_cache_stats() -> dict[str, Any]:
+        return get_cache_stats(cache_dir=cache_dir)
+
+    @app.post("/api/cache/clear")
+    async def api_cache_clear(req: CacheClearRequest | None = None) -> dict[str, Any]:
+        target_model = req.model_name if req else None
+        return clear_model_cache(cache_dir=cache_dir, model_name=target_model)
+
+    @app.post("/api/node/stop")
+    async def api_node_stop(req: NodeStopRequest) -> dict[str, Any]:
+        stopped_urls: list[str] = []
+        client = swarm_client._get_client()
+        for url in req.seed_urls or []:
+            try:
+                r = await client.post(
+                    f"{url.rstrip('/')}/admin/toggle_offline",
+                    params={"offline": True},
+                    headers=_active_headers(),
+                )
+                if r.status_code < 400:
+                    stopped_urls.append(url)
+            except Exception:
+                pass
+
+        deleted_weights = False
+        freed_bytes = 0
+        freed_human = "0 B"
+        if req.delete_weights:
+            res = clear_model_cache(cache_dir=cache_dir, model_name=req.model_name)
+            deleted_weights = True
+            freed_bytes = res["freed_bytes"]
+            freed_human = res["freed_human"]
+            cache = res["cache"]
+        else:
+            cache = get_cache_stats(cache_dir=cache_dir)
+
+        return {
+            "stopped": True,
+            "stopped_urls": stopped_urls,
+            "deleted_weights": deleted_weights,
+            "freed_bytes": freed_bytes,
+            "freed_human": freed_human,
+            "cache": cache,
+        }
 
     return app
 
