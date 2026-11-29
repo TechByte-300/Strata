@@ -54,10 +54,11 @@ def _apply_windows_window_icon(title: str, icon_path: Path) -> None:
 
 
 def _wait_for_server(url: str, timeout_sec: float = 30.0) -> bool:
+    probe_url = url.split("#", 1)[0]
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=1.5):
+            with urllib.request.urlopen(probe_url, timeout=1.5):
                 return True
         except Exception:
             time.sleep(0.25)
@@ -92,9 +93,10 @@ def launch_desktop_window(
     icon, and zero browser chrome). Falls back to Edge/Chrome standalone `--app=` window
     only if pywebview is unavailable.
     """
+    safe_url = url.split("#", 1)[0]
     ready = _wait_for_server(url, timeout_sec=30.0)
     if not ready:
-        print(f"[Desktop] Local UI server did not respond in time at {url}")
+        print(f"[Desktop] Local UI server did not respond in time at {safe_url}")
 
     _set_windows_app_id("Strata.Desktop")
 
@@ -138,7 +140,7 @@ def launch_desktop_window(
 
     browser_bin = _find_chromium_app_binary()
     if not browser_bin:
-        print(f"[Desktop] Neither pywebview nor Edge/Chrome found. Open manually: {url}")
+        print(f"[Desktop] Neither pywebview nor Edge/Chrome found. Open manually: {safe_url}")
         return None
 
     profile_dir = Path.home() / ".strata_desktop_profile"

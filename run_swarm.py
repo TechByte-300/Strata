@@ -153,6 +153,10 @@ class InProcessCluster:
     def ui_url(self) -> str:
         return f"http://127.0.0.1:{self.ui_port}"
 
+    @property
+    def desktop_url(self) -> str:
+        return f"{self.ui_url}/#strata_token={self.api_token}"
+
     def _make_server(self, app: Any, port: int) -> uvicorn.Server:
         cfg = uvicorn.Config(
             app,
@@ -634,12 +638,12 @@ def main() -> None:
         if args.desktop:
             from swarm_lm.desktop import launch_desktop_window
 
-            app_proc = launch_desktop_window(cluster.ui_url, title="Strata")
+            app_proc = launch_desktop_window(cluster.desktop_url, title="Strata")
             if app_proc is not None:
                 app_proc.wait()
             return
 
-        print(f"\n>>> Strata ready! Open: {cluster.ui_url} (or run with --desktop)\n")
+        print(f"\n>>> Strata ready! Open: {cluster.desktop_url} (or run with --desktop)\n")
         while True:
             time.sleep(1.0)
     except KeyboardInterrupt:
