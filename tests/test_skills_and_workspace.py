@@ -184,3 +184,41 @@ async def test_github_skills_library_and_workspace_ide_api(tmp_path: Path):
     finally:
         await gh_client.aclose()
         await http_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_mode_starts_idle_with_zero_auto_downloads(tmp_path: Path):
+    """Startup in real mode must NOT auto-download any model until POST /api/models/load is called."""
+    loaded_requests: list[tuple[str, str | None]] = []
+
+    async def fake_loader(model_name: str, dtype: str | None) -> dict[str, object]:
+        loaded_requests.append((model_name, dtype))
+        return {"status": "loading", "model_name": model_name, "progress": 5, "message": "Starting", "error": None}
+
+    ui_app = create_ui_app(
+        tracker_url="http://127.0.0.1:59999",
+        mode="real",
+        hf_model="",
+        cache_dir=tmp_path / "cache",
+        defer_model_load=True,
+        on_load_model=fake_loader,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=ui_app), base_url="http://ui.local"
+    ) as ui_client:
+        st = (await ui_client.get("/api/status")).json()
+        assert st["loading"]["status"] == "idle"
+        assert st["active_model"] is None
+        assert loaded_requests == []
+
+        cat = (await ui_client.get("/api/models/catalog")).json()
+        assert len(cat["models"]) >= 3
+        assert all(m["cached"] is False for m in cat["models"])
+
+        load_resp = await ui_client.post(
+            "/api/models/load",
+            json={"model_name": "Qwen/Qwen2.5-0.5B-Instruct", "dtype": "float16"},
+        )
+        assert load_resp.status_code == 200
+        assert loaded_requests == [("Qwen/Qwen2.5-0.5B-Instruct", "float16")]
+

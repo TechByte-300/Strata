@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
 import torch
@@ -49,6 +49,60 @@ from swarm_lm.skills_hub import (
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_HF_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
+
+# Curated on-demand open-weight safetensors models (never downloaded automatically!)
+ON_DEMAND_MODEL_CATALOG: list[dict[str, Any]] = [
+    {
+        "repo": "Qwen/Qwen2.5-0.5B-Instruct",
+        "title": "Qwen2.5 0.5B Instruct",
+        "params": "0.5B",
+        "size_hint": "~1.0 GB",
+        "layers": 24,
+        "tags": ["RU / EN", "Fast", "CPU friendly"],
+        "desc_en": "Compact multilingual chat & coding model. Runs smoothly on any CPU or GPU.",
+        "desc_ru": "Компактная мультиязычная модель (RU/EN/код). Быстро работает даже на обычном CPU.",
+    },
+    {
+        "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+        "title": "Qwen2.5 1.5B Instruct",
+        "params": "1.5B",
+        "size_hint": "~3.1 GB",
+        "layers": 28,
+        "tags": ["RU / EN", "Balanced"],
+        "desc_en": "Strong general reasoning and fluent Russian/English responses.",
+        "desc_ru": "Сбалансированная модель с высоким качеством ответов на русском и английском.",
+    },
+    {
+        "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+        "title": "Qwen2.5 Coder 1.5B",
+        "params": "1.5B",
+        "size_hint": "~3.1 GB",
+        "layers": 28,
+        "tags": ["Code", "IDE"],
+        "desc_en": "Specialized code generation, debugging, and refactoring assistant for Strata Studio.",
+        "desc_ru": "Специализированная модель для генерации кода, рефакторинга и отладки в IDE.",
+    },
+    {
+        "repo": "Qwen/Qwen2.5-3B-Instruct",
+        "title": "Qwen2.5 3B Instruct",
+        "params": "3B",
+        "size_hint": "~6.2 GB",
+        "layers": 36,
+        "tags": ["RU / EN", "High Quality"],
+        "desc_en": "High-accuracy assistant ideal for multi-node P2P sharing or 8 GB+ VRAM.",
+        "desc_ru": "Высокоточная модель для распределённого запуска на нескольких ПК или GPU 8+ ГБ.",
+    },
+    {
+        "repo": "HuggingFaceTB/SmolLM2-360M-Instruct",
+        "title": "SmolLM2 360M Instruct",
+        "params": "360M",
+        "size_hint": "~720 MB",
+        "layers": 32,
+        "tags": ["EN", "Ultra-Light"],
+        "desc_en": "Ultra-lightweight English model for instant testing on low-RAM devices.",
+        "desc_ru": "Сверхлёгкая англоязычная модель для быстрого запуска на слабых ПК.",
+    },
+]
 
 _IGNORED_WORKSPACE_DIRS = {
     ".git",
@@ -145,6 +199,11 @@ class NodeResumeRequest(BaseModel):
     seed_urls: list[str] | None = None
 
 
+class ModelLoadRequest(BaseModel):
+    model_name: str
+    dtype: str | None = None
+
+
 class SkillInspectRequest(BaseModel):
     source: str
 
@@ -232,6 +291,7 @@ def create_ui_app(
     github_http_client_override: httpx.AsyncClient | None = None,
     defer_model_load: bool = False,
     loading_state: dict[str, Any] | None = None,
+    on_load_model: Callable[[str, str | None], Awaitable[dict[str, Any]]] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Strata Desktop")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -240,9 +300,9 @@ def create_ui_app(
     client_holder: dict[str, SwarmClient | None] = {"client": None}
     shared_http: dict[str, httpx.AsyncClient | None] = {"client": http_client_override}
     model_status = loading_state if loading_state is not None else {
-        "status": "loading" if defer_model_load else "ready",
-        "model_name": hf_model if mode == "real" else "TinyDemo-6L-Byte",
-        "message": "Loading model..." if defer_model_load else "Ready",
+        "status": "idle" if defer_model_load else "ready",
+        "model_name": None if defer_model_load else (hf_model if mode == "real" else "TinyDemo-6L-Byte"),
+        "message": "" if defer_model_load else "Ready",
         "progress": 0 if defer_model_load else 100,
         "error": None,
     }
@@ -529,18 +589,71 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.0"
+        data["version"] = "1.0.1"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
-        data["active_model"] = (
-            edge_m.manifest.model_dump()
-            if edge_m is not None
-            else {"model_id": "", "name": model_status.get("model_name") or hf_model}
-        )
+        data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
         data["active_server"] = _public_server_view(srv)
         data["servers"] = [_public_server_view(s) for s in servers]
         data["cwd"] = str(Path.cwd())
         return data
+
+    @app.get("/api/models/catalog")
+    async def api_models_catalog() -> dict[str, Any]:
+        stats = get_cache_stats(cache_dir=cache_dir)
+        cached_by_name = {m["name"].lower(): m for m in stats.get("models", [])}
+        active_name = (
+            edge_holder["model"].manifest.name
+            if edge_holder["model"] is not None
+            else (model_status.get("model_name") if model_status.get("status") == "loading" else None)
+        )
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for entry in ON_DEMAND_MODEL_CATALOG:
+            key = entry["repo"].lower()
+            seen.add(key)
+            c = cached_by_name.get(key)
+            items.append(
+                {
+                    **entry,
+                    "cached": bool(c and c.get("bytes", 0) > 1024 * 1024),
+                    "cached_human": c["human"] if c else None,
+                    "active": bool(active_name and active_name.lower() == key),
+                }
+            )
+        # Also list any extra models already cached on disk
+        for m in stats.get("models", []):
+            key = m["name"].lower()
+            if key in seen or m.get("bytes", 0) <= 1024 * 1024:
+                continue
+            items.append(
+                {
+                    "repo": m["name"],
+                    "title": m["name"].split("/")[-1],
+                    "params": "Cached",
+                    "size_hint": m["human"],
+                    "layers": 0,
+                    "tags": ["Local Cache"],
+                    "desc_en": "Downloaded locally in Strata cache.",
+                    "desc_ru": "Модель уже скачана в локальный кэш Strata.",
+                    "cached": True,
+                    "cached_human": m["human"],
+                    "active": bool(active_name and active_name.lower() == key),
+                }
+            )
+        return {"models": items, "loading": dict(model_status)}
+
+    @app.post("/api/models/load")
+    async def api_models_load(req: ModelLoadRequest) -> dict[str, Any]:
+        if on_load_model is None:
+            raise HTTPException(status_code=400, detail="On-demand model loading requires local InProcessCluster")
+        try:
+            st = await on_load_model(req.model_name, req.dtype)
+            return {"status": "started", "loading": st}
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/lobby/announce")
     async def api_lobby_announce(req: LobbyAnnounceUIRequest) -> dict[str, Any]:

@@ -11,7 +11,6 @@ param(
     [string]$InstallDir = "$env:LOCALAPPDATA\Strata",
     [string]$SourceDir = (Split-Path -Parent $PSScriptRoot),
     [string]$Mode = "real",
-    [string]$Model = "Qwen/Qwen2.5-0.5B-Instruct",
     [switch]$NoDesktopShortcut,
     [switch]$SkipLaunch
 )
@@ -137,7 +136,7 @@ if ($baseHome -and (Test-Path (Join-Path $baseHome "pythonw.exe"))) {
 $oldVbs = Join-Path $InstallDir "Strata.vbs"
 if (Test-Path $oldVbs) { Remove-Item $oldVbs -Force -ErrorAction SilentlyContinue }
 
-$launchArgs = "run_swarm.py --mode $Mode --hf-model $Model --dtype float16 --desktop"
+$launchArgs = "run_swarm.py --mode $Mode --dtype float16 --desktop"
 $launcherCmd = Join-Path $InstallDir "launch_strata.cmd"
 @"
 @echo off

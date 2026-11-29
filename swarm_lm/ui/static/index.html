@@ -169,6 +169,21 @@
             </div>
 
             <div id="lobby-list" class="card-stack"></div>
+
+            <!-- On-Demand Model Catalog (Zero automatic downloads on startup!) -->
+            <div class="catalog-section">
+              <div class="catalog-head">
+                <div>
+                  <h3 data-i18n="catalog_title">Download &amp; Load a Model on Demand</h3>
+                  <p class="subtitle" data-i18n="catalog_sub">Nothing downloads automatically at startup. Pick a model below or enter any HuggingFace safetensors repo.</p>
+                </div>
+                <form id="form-quick-load-model" class="quick-load-form">
+                  <input type="text" id="inp-quick-model-repo" placeholder="Qwen/Qwen2.5-0.5B-Instruct" required />
+                  <button type="submit" class="btn primary xs" data-i18n="load_btn">Download &amp; Start</button>
+                </form>
+              </div>
+              <div id="model-catalog-grid" class="skills-grid"></div>
+            </div>
           </div>
         </section>
 
@@ -232,6 +247,10 @@
                   <div class="empty-badge mono" id="chat-empty-project-badge">Strata</div>
                   <div class="empty-title" data-i18n="chat_empty_title">Private Distributed Studio</div>
                   <p class="subtitle" data-i18n="chat_empty_sub">Prompts and code stay on your PC. Swarm peers only process encrypted intermediate layers.</p>
+                  <div id="chat-no-model-notice" class="no-model-notice hidden">
+                    <span data-i18n="chat_no_model_hint">No model is loaded yet. Pick a model in Models to download or start it on demand.</span>
+                    <button type="button" id="btn-go-pick-model" class="btn primary xs" data-i18n="pick_model_btn">Choose model</button>
+                  </div>
                   <div class="prompt-suggestions" id="prompt-suggestions">
                     <button class="suggestion-btn" data-suggest-en="Explain how BitTorrent-style distributed LLM inference works." data-suggest-ru="Объясни простыми словами, как работает распределённый запуск LLM по принципу торрента.">How does distributed AI work?</button>
                     <button class="suggestion-btn" data-suggest-en="Write a clean async Python script to check HTTP status of a list of URLs." data-suggest-ru="Напиши чистый асинхронный Python-скрипт для проверки доступности списка URL.">Async Python script</button>

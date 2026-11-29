@@ -199,6 +199,14 @@ const I18N = {
     peers_word: "peers",
     copy: "Copy",
     copied: "Copied",
+    catalog_title: "Download & Load a Model on Demand",
+    catalog_sub: "Nothing downloads automatically at startup. Pick a model below or enter any HuggingFace safetensors repo.",
+    load_btn: "Download & Start",
+    load_cached_btn: "Load from cache",
+    loading_btn: "Loading...",
+    cached_badge: "Cached",
+    chat_no_model_hint: "No model is loaded yet. Pick a model in Models to download or start it on demand.",
+    pick_model_btn: "Choose model",
   },
   ru: {
     invite: "Пригласить",
@@ -366,6 +374,14 @@ const I18N = {
     peers_word: "пиров",
     copy: "Копировать",
     copied: "Скопировано",
+    catalog_title: "Загрузка моделей по требованию",
+    catalog_sub: "При запуске ничего не скачивается само. Выберите модель ниже или укажите любой safetensors-репозиторий HuggingFace.",
+    load_btn: "Скачать и запустить",
+    load_cached_btn: "Загрузить из кэша",
+    loading_btn: "Загрузка...",
+    cached_badge: "В кэше",
+    chat_no_model_hint: "Модель ещё не загружена. Выберите нужную модель во вкладке «Модели», чтобы запустить её.",
+    pick_model_btn: "Выбрать модель",
   },
 };
 
@@ -460,6 +476,7 @@ function applyLanguage() {
   renderPermissions();
   renderIntegrations();
   renderInstalledSkills();
+  renderModelCatalog();
   if (lastStatus) {
     renderLobby(lastStatus);
     renderNodeTable(lastStatus);
@@ -1091,6 +1108,113 @@ function renderIntegrations() {
 }
 
 // ============================================================
+// ON-DEMAND MODEL CATALOG (Zero auto-downloads at startup)
+// ============================================================
+
+let modelCatalogCache = [];
+
+async function refreshModelCatalog() {
+  try {
+    const resp = await fetch("/api/models/catalog");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    modelCatalogCache = data.models || [];
+    renderModelCatalog();
+  } catch (_) {}
+}
+
+async function triggerLoadModel(modelName) {
+  const clean = (modelName || "").trim();
+  if (!clean) return;
+  try {
+    const resp = await fetch("/api/models/load", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_name: clean, dtype: appSettings.dtype || "float16" }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Failed to start model load");
+    showToast(isRu() ? `Запускаю ${clean}...` : `Loading ${clean}...`);
+    await refreshStatus();
+    await refreshModelCatalog();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function renderModelCatalog() {
+  const grid = document.getElementById("model-catalog-grid");
+  if (!grid) return;
+  const isLoadingNow = lastStatus?.loading?.status === "loading";
+  const loadingRepo = isLoadingNow ? (lastStatus?.loading?.model_name || "") : "";
+
+  grid.innerHTML = modelCatalogCache
+    .map((m) => {
+      const desc = isRu() ? m.desc_ru : m.desc_en;
+      const isThisLoading = isLoadingNow && loadingRepo.toLowerCase() === m.repo.toLowerCase();
+      const tags = (m.tags || []).map((tg) => `<span class="badge">${escapeHtml(tg)}</span>`).join("");
+      const cacheBadge = m.cached
+        ? `<span class="badge accent">${escapeHtml(t("cached_badge"))} · ${escapeHtml(m.cached_human || m.size_hint)}</span>`
+        : `<span class="badge">${escapeHtml(m.size_hint)}</span>`;
+
+      let actionBtn;
+      if (m.active && !isThisLoading) {
+        actionBtn = `<button type="button" class="btn secondary xs" data-cat-open-chat="1">${escapeHtml(t("open_chat"))}</button>`;
+      } else if (isThisLoading) {
+        actionBtn = `<button type="button" class="btn secondary xs" disabled>${escapeHtml(t("loading_btn"))}</button>`;
+      } else {
+        actionBtn = `<button type="button" class="btn ${m.cached ? "secondary" : "primary"} xs" data-load-model="${escapeHtml(m.repo)}" ${isLoadingNow ? "disabled" : ""}>${escapeHtml(m.cached ? t("load_cached_btn") : t("load_btn"))}</button>`;
+      }
+
+      return `
+        <div class="skill-card">
+          <div>
+            <div class="skill-card-top">
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                ${getModelLogoHtml(m.repo, 26)}
+                <div style="min-width:0;">
+                  <div class="skill-name truncate">${escapeHtml(m.title)}</div>
+                  <div class="muted mono truncate" style="font-size:11px;">${escapeHtml(m.repo)}</div>
+                </div>
+              </div>
+              ${cacheBadge}
+            </div>
+            <p class="skill-prompt">${escapeHtml(desc || "")}</p>
+            ${tags ? `<div class="skill-tags">${tags}</div>` : ""}
+          </div>
+          <div class="skill-card-foot">
+            <span class="muted mono">${escapeHtml(m.params)}${m.layers ? ` · ${m.layers}L` : ""}</span>
+            ${actionBtn}
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  grid.querySelectorAll("[data-load-model]").forEach((btn) => {
+    btn.addEventListener("click", () => triggerLoadModel(btn.dataset.loadModel));
+  });
+  grid.querySelectorAll("[data-cat-open-chat]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab("chat"));
+  });
+}
+
+const formQuickLoad = document.getElementById("form-quick-load-model");
+if (formQuickLoad) {
+  formQuickLoad.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("inp-quick-model-repo");
+    const repo = inp?.value.trim();
+    if (!repo) return;
+    await triggerLoadModel(repo);
+  });
+}
+
+const btnGoPickModel = document.getElementById("btn-go-pick-model");
+if (btnGoPickModel) {
+  btnGoPickModel.addEventListener("click", () => switchTab("lobby"));
+}
+
+// ============================================================
 // NETWORK TABS & LOBBY
 // ============================================================
 
@@ -1271,11 +1395,14 @@ function renderLobby(data) {
   document.getElementById("sum-ready").textContent = String(readyCount);
   document.getElementById("sum-waiting").textContent = String(waitingCount);
 
-  // Sync chat model dropdown with available models
+  // Sync chat model dropdown & empty-state notice
   const selModel = document.getElementById("sel-chat-model");
+  const noModelNotice = document.getElementById("chat-no-model-notice");
+  const hasReadyModel = readyCount > 0 || Boolean(data.active_model?.name);
+  if (noModelNotice) {
+    noModelNotice.classList.toggle("hidden", hasReadyModel);
+  }
   if (selModel) {
-    const activeName = data.active_model?.name || "Loading...";
-    const shortActive = activeName.split("/").pop();
     const readyModels = models.filter((m) => m.status === "ready");
     if (readyModels.length > 0) {
       selModel.innerHTML = readyModels
@@ -1284,8 +1411,10 @@ function renderLobby(data) {
           return `<option value="${escapeHtml(m.manifest.model_id)}">${escapeHtml(sn)}</option>`;
         })
         .join("");
+    } else if (data.loading?.status === "loading") {
+      selModel.innerHTML = `<option value="loading">${escapeHtml(t("loading_btn"))}</option>`;
     } else {
-      selModel.innerHTML = `<option value="active">${escapeHtml(shortActive)}</option>`;
+      selModel.innerHTML = `<option value="none">${escapeHtml(isRu() ? "Модель не выбрана" : "No model loaded")}</option>`;
     }
   }
 
@@ -1305,19 +1434,16 @@ function renderLobby(data) {
             ? escapeHtml(data.loading.message || (isRu() ? "Загрузка шардов модели..." : "Loading model shards..."))
             : isDht
             ? (isRu() ? "Приватная P2P-комната готова" : "Private P2P room ready")
-            : (isRu() ? "Нет моделей в этой категории" : "No models in this category")
+            : (isRu() ? "Активных моделей пока нет" : "No active models running")
         }</div>
-        <p class="subtitle" style="max-width:460px;">${
+        <p class="subtitle" style="max-width:500px;">${
           loading
-            ? (isRu() ? "Первый запуск скачивает веса из HuggingFace в локальный кэш. Интерфейс доступен сразу." : "First launch caches safetensors shards locally. You can explore Projects and Skills while shards load.")
+            ? (isRu() ? "Шарды скачиваются в локальный кэш. Интерфейс и проекты доступны сразу." : "Shards are being cached locally. Studio and Skills remain responsive.")
             : isDht
-            ? (isRu() ? "Отправьте приглашение друзьям или опубликуйте модель для сборки цепочки." : "Share the invite link with peers or launch a model to assemble a swarm chain.")
-            : (isRu() ? "Нажмите «+ Запустить модель», чтобы опубликовать модель в сети." : "Click '+ Launch model' to publish a model to this swarm.")
+            ? (isRu() ? "Отправьте приглашение друзьям или выберите модель ниже для запуска." : "Share the invite link with peers or pick a model below to start.")
+            : (isRu() ? "Strata не скачивает модели автоматически. Выберите нужную модель в каталоге ниже или опубликуйте свою в сеть." : "Strata never downloads models automatically. Choose any model from the on-demand catalog below or announce one to the swarm.")
         }</p>
-        ${loading ? "" : `<button type="button" class="btn primary" id="btn-empty-launch">${escapeHtml(t("launch_model"))}</button>`}
       </div>`;
-    const b = document.getElementById("btn-empty-launch");
-    if (b) b.addEventListener("click", () => openModal("modal-announce"));
     return;
   }
 
@@ -2280,6 +2406,7 @@ async function refreshStatus() {
 
     renderLobby(data);
     renderNodeTable(data);
+    if (modelCatalogCache.length > 0) renderModelCatalog();
   } catch (_) {}
 }
 
@@ -2566,5 +2693,6 @@ applyLanguage();
 renderProjectsAndThreads();
 loadActiveThreadToChat();
 refreshInstalledSkills();
+refreshModelCatalog();
 refreshStatus();
 setInterval(refreshStatus, 2500);

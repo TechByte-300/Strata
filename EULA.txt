@@ -1,0 +1,31 @@
+STRATA DESKTOP — END-USER LICENSE AGREEMENT (EULA)
+Version 1.0 | Effective Date: 2026
+
+PLEASE READ THIS END-USER LICENSE AGREEMENT ("EULA") CAREFULLY BEFORE INSTALLING OR USING STRATA DESKTOP ("SOFTWARE"). BY CHECKING "I ACCEPT" OR INSTALLING THE SOFTWARE, YOU AGREE TO BE BOUND BY THESE TERMS.
+
+1. LICENSE GRANT (OPEN SOURCE / MIT)
+Strata Desktop is open-source software distributed under the MIT License. You are granted a worldwide, royalty-free, non-exclusive license to use, copy, modify, merge, publish, and distribute the Software in accordance with the accompanying LICENSE file.
+
+2. ON-DEMAND MODEL WEIGHTS & THIRD-PARTY CONTENT
+- Strata does NOT automatically download language models without your explicit action.
+- Language model weights downloaded from Hugging Face or peer nodes, as well as SKILL.md packs imported from GitHub repositories, are governed by their respective third-party licenses. You are solely responsible for complying with the licenses of any models or skills you choose to download.
+- Strata enforces safe tensor formats (safetensors) and blocks executable pickle weights and remote code execution (trust_remote_code=False).
+
+3. PRIVACY & PEER-TO-PEER (P2P) NETWORKING
+- Prompts, chats, local workspace files, and installed skills stay on your local device.
+- When you choose to join or host a P2P swarm, intermediate encrypted activation tensors are routed across participating nodes. Zero-server discovery uses public STUN and BitTorrent Mainline DHT only when enabled.
+- You control when your node shares compute resources and may stop sharing or delete cached model weights at any time.
+
+4. NO WARRANTY ("AS IS")
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+5. LIMITATION OF LIABILITY
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OF THIRD-PARTY MODELS, SKILLS, OR P2P NETWORKS.
+
+---
+КРАТКОЕ СОДЕРЖАНИЕ (RU):
+Устанавливая Strata Desktop, вы принимаете условия лицензии MIT и настоящее соглашение:
+- ПО предоставляется «как есть» (AS IS) без каких-либо гарантий.
+- Модели и скиллы с HuggingFace / GitHub скачиваются только по вашему явному выбору и регулируются лицензиями их авторов.
+- Ваши промпты, чаты и файлы проектов хранятся локально на вашем ПК; при участии в P2P-сети передаются только зашифрованные промежуточные слои.
+- Вы можете остановить раздачу узла и удалить скачанные веса в любой момент.

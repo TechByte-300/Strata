@@ -13,14 +13,17 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Strata Contributors")]
 [assembly: AssemblyProduct("Strata Desktop")]
 [assembly: AssemblyCopyright("Copyright (c) Strata Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace StrataInstaller
 {
     public class InstallerForm : Form
     {
+        private TextBox _eulaBox;
+        private CheckBox _eulaChk;
         private TextBox _pathBox;
+        private Button _browseBtn;
         private CheckBox _desktopChk;
         private CheckBox _launchChk;
         private Button _installBtn;
@@ -29,30 +32,40 @@ namespace StrataInstaller
         private TextBox _logBox;
         private Label _statusLbl;
         private bool _installed = false;
+        private bool _installing = false;
+
+        // Strata Logo Palette: Deep Obsidian #161412, Warm Cream #F3EFE6, Terracotta #E05A3A
+        private static readonly Color BgDark = Color.FromArgb(18, 16, 14);
+        private static readonly Color BgHeader = Color.FromArgb(24, 21, 18);
+        private static readonly Color BgInput = Color.FromArgb(30, 26, 23);
+        private static readonly Color BorderWarm = Color.FromArgb(56, 49, 43);
+        private static readonly Color TextCream = Color.FromArgb(243, 239, 230);
+        private static readonly Color TextMuted = Color.FromArgb(164, 154, 142);
+        private static readonly Color AccentTerra = Color.FromArgb(224, 90, 58);
 
         public InstallerForm()
         {
-            Text = "Strata 1.0.0 Setup";
+            Text = "Strata 1.0.1 Setup";
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
-            ClientSize = new Size(540, 420);
+            ClientSize = new Size(560, 540);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(17, 18, 22);
-            ForeColor = Color.FromArgb(236, 238, 242);
+            BackColor = BgDark;
+            ForeColor = TextCream;
             Font = new Font("Segoe UI", 9.5f);
 
-            // Branded Header Panel with Strata Logo
+            // Branded Header with Strata Logo
             var headerPanel = new Panel
             {
                 Location = new Point(0, 0),
-                Size = new Size(540, 88),
-                BackColor = Color.FromArgb(22, 24, 29)
+                Size = new Size(560, 86),
+                BackColor = BgHeader
             };
 
             var logoBox = new PictureBox
             {
-                Location = new Point(22, 18),
+                Location = new Point(22, 17),
                 Size = new Size(52, 52),
                 SizeMode = PictureBoxSizeMode.Zoom,
                 BackColor = Color.Transparent
@@ -84,58 +97,92 @@ namespace StrataInstaller
             {
                 Text = "Install Strata",
                 Font = new Font("Segoe UI Semibold", 15.5f),
-                Location = new Point(88, 18),
+                Location = new Point(88, 17),
                 AutoSize = true,
-                ForeColor = Color.White
+                ForeColor = TextCream
             };
 
             var subtitle = new Label
             {
-                Text = "P2P Distributed LLM Swarm & Dev Studio (v1.0.0)",
+                Text = "P2P Distributed LLM Swarm & Dev Studio (v1.0.1)",
                 Font = new Font("Segoe UI", 9f),
-                Location = new Point(90, 49),
+                Location = new Point(90, 48),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(150, 158, 172)
+                ForeColor = TextMuted
             };
 
             var accentBar = new Panel
             {
-                Location = new Point(0, 86),
-                Size = new Size(540, 2),
-                BackColor = Color.FromArgb(224, 90, 58)
+                Location = new Point(0, 84),
+                Size = new Size(560, 2),
+                BackColor = AccentTerra
             };
-
             headerPanel.Controls.AddRange(new Control[] { logoBox, title, subtitle, accentBar });
 
+            // EULA Section
+            var eulaLbl = new Label
+            {
+                Text = "End-User License Agreement (EULA):",
+                Location = new Point(24, 98),
+                AutoSize = true,
+                ForeColor = TextMuted
+            };
+
+            _eulaBox = new TextBox
+            {
+                Location = new Point(24, 118),
+                Size = new Size(512, 118),
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = BgInput,
+                ForeColor = Color.FromArgb(215, 208, 198),
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Segoe UI", 8.5f),
+                Text = LoadEmbeddedEula()
+            };
+
+            _eulaChk = new CheckBox
+            {
+                Text = "I accept the terms of the License Agreement (EULA)",
+                Checked = false,
+                Location = new Point(24, 242),
+                AutoSize = true,
+                ForeColor = TextCream,
+                Font = new Font("Segoe UI Semibold", 9f)
+            };
+            _eulaChk.CheckedChanged += (s, e) => SyncInstallButton();
+
+            // Installation Path Section
             var pathLbl = new Label
             {
                 Text = "Installation folder:",
-                Location = new Point(24, 106),
+                Location = new Point(24, 274),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(170, 178, 190)
+                ForeColor = TextMuted
             };
 
             _pathBox = new TextBox
             {
                 Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Strata"),
-                Location = new Point(24, 128),
-                Size = new Size(406, 26),
-                BackColor = Color.FromArgb(26, 29, 36),
-                ForeColor = Color.White,
+                Location = new Point(24, 294),
+                Size = new Size(424, 26),
+                BackColor = BgInput,
+                ForeColor = TextCream,
                 BorderStyle = BorderStyle.FixedSingle
             };
 
-            var browseBtn = new Button
+            _browseBtn = new Button
             {
                 Text = "Browse...",
-                Location = new Point(438, 127),
-                Size = new Size(78, 26),
+                Location = new Point(456, 293),
+                Size = new Size(80, 26),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(35, 39, 48),
-                ForeColor = Color.White
+                BackColor = Color.FromArgb(38, 33, 29),
+                ForeColor = TextCream
             };
-            browseBtn.FlatAppearance.BorderColor = Color.FromArgb(60, 67, 82);
-            browseBtn.Click += (s, e) =>
+            _browseBtn.FlatAppearance.BorderColor = BorderWarm;
+            _browseBtn.Click += (s, e) =>
             {
                 using (var dlg = new FolderBrowserDialog())
                 {
@@ -149,32 +196,32 @@ namespace StrataInstaller
             {
                 Text = "Create Desktop shortcut",
                 Checked = true,
-                Location = new Point(24, 164),
+                Location = new Point(24, 328),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(215, 222, 232)
+                ForeColor = TextCream
             };
 
             _launchChk = new CheckBox
             {
                 Text = "Launch Strata after installation",
                 Checked = true,
-                Location = new Point(226, 164),
+                Location = new Point(236, 328),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(215, 222, 232)
+                ForeColor = TextCream
             };
 
             _statusLbl = new Label
             {
-                Text = "Ready to install. No administrator privileges required.",
-                Location = new Point(24, 200),
-                Size = new Size(492, 20),
-                ForeColor = Color.FromArgb(150, 158, 172)
+                Text = "Please review and accept the EULA to continue.",
+                Location = new Point(24, 360),
+                Size = new Size(512, 20),
+                ForeColor = TextMuted
             };
 
             _progress = new ProgressBar
             {
-                Location = new Point(24, 224),
-                Size = new Size(492, 10),
+                Location = new Point(24, 384),
+                Size = new Size(512, 10),
                 Style = ProgressBarStyle.Continuous,
                 Minimum = 0,
                 Maximum = 100
@@ -182,48 +229,89 @@ namespace StrataInstaller
 
             _logBox = new TextBox
             {
-                Location = new Point(24, 244),
-                Size = new Size(492, 110),
+                Location = new Point(24, 402),
+                Size = new Size(512, 78),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(12, 14, 18),
-                ForeColor = Color.FromArgb(165, 175, 190),
+                BackColor = Color.FromArgb(13, 11, 10),
+                ForeColor = TextMuted,
                 BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Consolas", 8.5f)
+                Font = new Font("Consolas", 8.2f)
             };
 
             _cancelBtn = new Button
             {
                 Text = "Cancel",
-                Location = new Point(332, 370),
-                Size = new Size(88, 32),
+                Location = new Point(348, 492),
+                Size = new Size(90, 34),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(30, 34, 42),
-                ForeColor = Color.FromArgb(210, 216, 226)
+                BackColor = Color.FromArgb(34, 30, 26),
+                ForeColor = TextCream
             };
-            _cancelBtn.FlatAppearance.BorderColor = Color.FromArgb(60, 67, 82);
+            _cancelBtn.FlatAppearance.BorderColor = BorderWarm;
             _cancelBtn.Click += (s, e) => Close();
 
             _installBtn = new Button
             {
                 Text = "Install",
-                Location = new Point(428, 370),
-                Size = new Size(88, 32),
+                Location = new Point(446, 492),
+                Size = new Size(90, 34),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(236, 238, 242),
-                ForeColor = Color.FromArgb(17, 18, 22),
-                Font = new Font("Segoe UI Semibold", 9.5f)
+                BackColor = AccentTerra,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 9.5f),
+                Enabled = false
             };
             _installBtn.FlatAppearance.BorderSize = 0;
             _installBtn.Click += OnInstallClick;
 
             Controls.AddRange(new Control[]
             {
-                headerPanel, pathLbl, _pathBox, browseBtn,
-                _desktopChk, _launchChk, _statusLbl, _progress, _logBox,
-                _cancelBtn, _installBtn
+                headerPanel, eulaLbl, _eulaBox, _eulaChk,
+                pathLbl, _pathBox, _browseBtn, _desktopChk, _launchChk,
+                _statusLbl, _progress, _logBox, _cancelBtn, _installBtn
             });
+            SyncInstallButton();
+        }
+
+        private void SyncInstallButton()
+        {
+            if (_installed)
+            {
+                _installBtn.Enabled = true;
+                _installBtn.BackColor = AccentTerra;
+                return;
+            }
+            bool canInstall = !_installing && _eulaChk.Checked;
+            _installBtn.Enabled = canInstall;
+            _installBtn.BackColor = canInstall ? AccentTerra : Color.FromArgb(72, 54, 48);
+            if (!_installing)
+            {
+                _statusLbl.Text = _eulaChk.Checked
+                    ? "Ready to install. No administrator privileges required."
+                    : "Please review and accept the EULA to continue.";
+            }
+        }
+
+        private static string LoadEmbeddedEula()
+        {
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                using (var s = asm.GetManifestResourceStream("EULA.txt"))
+                {
+                    if (s != null)
+                    {
+                        using (var sr = new StreamReader(s))
+                        {
+                            return sr.ReadToEnd().Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "Strata Desktop is open-source software licensed under the MIT License and provided AS IS without warranty.";
         }
 
         private void AppendLog(string line)
@@ -254,31 +342,39 @@ namespace StrataInstaller
                 Close();
                 return;
             }
+            if (!_eulaChk.Checked) return;
 
             string targetDir = _pathBox.Text.Trim();
             if (string.IsNullOrEmpty(targetDir)) return;
 
+            _installing = true;
             _installBtn.Enabled = false;
+            _eulaChk.Enabled = false;
             _pathBox.Enabled = false;
+            _browseBtn.Enabled = false;
             _desktopChk.Enabled = false;
 
             try
             {
                 await Task.Run(() => RunInstallation(targetDir, _desktopChk.Checked, _launchChk.Checked));
                 _installed = true;
+                _installing = false;
                 SetStatus("Installation complete!", 100);
                 _installBtn.Text = "Finish";
-                _installBtn.Enabled = true;
                 _cancelBtn.Visible = false;
+                SyncInstallButton();
             }
             catch (Exception ex)
             {
+                _installing = false;
                 SetStatus("Installation failed.", 0);
                 AppendLog("ERROR: " + ex.Message);
                 MessageBox.Show(ex.Message, "Strata Setup Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                _installBtn.Enabled = true;
+                _eulaChk.Enabled = true;
                 _pathBox.Enabled = true;
+                _browseBtn.Enabled = true;
                 _desktopChk.Enabled = true;
+                SyncInstallButton();
             }
         }
 

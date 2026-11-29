@@ -5,7 +5,7 @@
 #>
 
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.0.1",
     [switch]$Sigstore
 )
 
@@ -27,6 +27,7 @@ Write-Host "[1/4] Staging clean Strata files..." -ForegroundColor Cyan
 Copy-Item (Join-Path $root "pyproject.toml") $stageDir
 Copy-Item (Join-Path $root "run_swarm.py") $stageDir
 Copy-Item (Join-Path $root "LICENSE") $stageDir
+Copy-Item (Join-Path $root "EULA.txt") $stageDir
 Copy-Item (Join-Path $root "README.md") $stageDir
 
 $dstPkg = Join-Path $stageDir "swarm_lm"
@@ -48,6 +49,7 @@ $exePath = Join-Path $distDir "StrataSetup-$Version.exe"
 $csPath = Join-Path $PSScriptRoot "StrataInstaller.cs"
 $iconPath = Join-Path $root "swarm_lm\ui\static\strata-icon.ico"
 $logoPngPath = Join-Path $root "swarm_lm\ui\static\strata-icon.png"
+$eulaPath = Join-Path $root "EULA.txt"
 $manifestPath = Join-Path $PSScriptRoot "StrataInstaller.manifest"
 
 Write-Host "[3/4] Compiling native GUI installer $exePath ..." -ForegroundColor Cyan
@@ -64,6 +66,9 @@ $cscArgs = @(
 )
 if (Test-Path $logoPngPath) {
     $cscArgs += "/resource:$logoPngPath,strata-icon.png"
+}
+if (Test-Path $eulaPath) {
+    $cscArgs += "/resource:$eulaPath,EULA.txt"
 }
 if (Test-Path $iconPath) {
     $cscArgs += "/win32icon:$iconPath"

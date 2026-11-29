@@ -107,7 +107,7 @@ def launch_desktop_window(
             width=width,
             height=height,
             min_size=(960, 640),
-            background_color="#0e1015",
+            background_color="#12100E",
         )
 
         def _on_shown() -> None:
