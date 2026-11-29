@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-11-29
+
 ### Added
 - **Optional 4-bit NF4 & 8-bit weight quantization** (`swarm_lm/quantization.py`, `--weight-quant {none,int8,nf4}`): pure-PyTorch blockwise NF4 (~3.5× smaller than FP16) and row-wise INT8 (~2× smaller than FP16) quantization for `HFLayerSlice`. Strictly opt-in (`none` by default).
 - **Server-side micro-batching on Seed Nodes** (`SeedBatchScheduler` in `swarm_lm/seed_node.py`): coalesces concurrent `/forward` requests within a configurable window (`max_batch_size=8`, `batch_window_ms=4.0`) and exposes live batching telemetry in `GET /health`.
