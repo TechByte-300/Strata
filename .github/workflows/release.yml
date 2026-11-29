@@ -38,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ github.ref_name }}" -replace '^v', ''
-          if (-not $ver -or $ver -eq 'main') { $ver = "1.0.10" }
+          if (-not $ver -or $ver -eq 'main') { $ver = "1.0.11" }
           .\installer\build_exe.ps1 -Version $ver
 
       - name: Authenticode Sign Installer (when WINDOWS_CERT_PFX_B64 secret is set)
