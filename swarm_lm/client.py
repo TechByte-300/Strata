@@ -245,7 +245,7 @@ class SwarmClient:
         self,
         prompt: str | None = None,
         messages: list[dict[str, str]] | None = None,
-        max_new_tokens: int = 32,
+        max_new_tokens: int = 2048,
         require_tee: bool = False,
         spot_check_rate: float = 0.15,
         temperature: float = 0.0,

@@ -10,7 +10,13 @@ let installedSkills = [];
 let skillsView = "discover";
 let wsOpen = false;
 let wsCurrentFileRel = null;
+let wsCurrentFile = null;
+let wsViewMode = "preview";
 let serverCwd = "";
+let lastHardware = null;
+let hwUserDirty = false;
+let currentPreviewFile = null;
+let currentPreviewMode = "rendered";
 
 const SETTINGS_STORAGE_KEY = "strata_settings_v2";
 const PROJECTS_KEY = "strata_projects_v2";
@@ -19,14 +25,17 @@ const DEFAULT_SETTINGS = {
   lang: "en",
   nickname: "@you",
   device: "auto",
-  vramGb: 4,
+  vramGb: 0,
+  ramGb: 8,
+  cpuThreads: 4,
   autoSlice: true,
   rotateChain: true,
   defaultTee: false,
   dtype: "float16",
   temp: 0.7,
   rep: 1.15,
-  maxTokens: 256,
+  maxTokens: 2048,
+  tokensMigratedV2: true,
   dht: true,
   askDeleteWeights: true,
   permissionMode: "auto",
@@ -216,6 +225,16 @@ const I18N = {
     wf_export: "Export JSON",
     wf_run: "Run Queue",
     wf_hint: "Drag nodes · Drag port-to-port to connect · Click cable to disconnect · Drag canvas to pan",
+    preview_label: "Preview",
+    edit_label: "Edit",
+    source_label: "Source",
+    hw_res_title: "Hardware & Resource Allocation",
+    hw_res_sub: "Detected GPU, CPU, and RAM with live usage and configurable limits.",
+    refresh: "Refresh",
+    vram_alloc_label: "VRAM Allocation",
+    ram_alloc_label: "RAM Allocation",
+    cpu_alloc_label: "CPU Threads",
+    power_limit_hint: "Share of compute contributed to P2P peers",
   },
   ru: {
     invite: "Пригласить",
@@ -400,13 +419,31 @@ const I18N = {
     wf_export: "Экспорт JSON",
     wf_run: "Запустить",
     wf_hint: "Тащите ноды · Соединяйте порты проводами · Клик по проводу удаляет связь · Перетаскивайте фон для панорамирования",
+    preview_label: "Превью",
+    edit_label: "Редактор",
+    source_label: "Исходник",
+    hw_res_title: "Оборудование и выделение ресурсов",
+    hw_res_sub: "Автоопределение видеокарты, процессора и памяти с текущей загрузкой и лимитами.",
+    refresh: "Обновить",
+    vram_alloc_label: "Выделение VRAM (Видеопамять)",
+    ram_alloc_label: "Выделение RAM (ОЗУ)",
+    cpu_alloc_label: "Потоки CPU (Процессор)",
+    power_limit_hint: "Доля вычислительной мощности для раздачи слоёв в P2P",
   },
 };
 
 function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const merged = { ...DEFAULT_SETTINGS, ...parsed };
+      if (!parsed.tokensMigratedV2 && (!parsed.maxTokens || parsed.maxTokens <= 256)) {
+        merged.maxTokens = 2048;
+      }
+      merged.tokensMigratedV2 = true;
+      return merged;
+    }
   } catch (_) {}
   return { ...DEFAULT_SETTINGS };
 }
@@ -502,10 +539,18 @@ function applyLanguage() {
   renderIntegrations();
   renderInstalledSkills();
   renderModelCatalog();
+  if (lastHardware) syncHardwareUI(lastHardware, false);
   if (lastStatus) {
     renderLobby(lastStatus);
     renderNodeTable(lastStatus);
   }
+}
+
+function syncTokenPresetButtons(val) {
+  const n = Number(val) || 2048;
+  document.querySelectorAll("[data-tok-preset]").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.tokPreset) === n);
+  });
 }
 
 function applySettingsToUI() {
@@ -520,7 +565,9 @@ function applySettingsToUI() {
   const numRep = document.getElementById("num-rep");
   if (numRep) numRep.value = appSettings.rep;
   const numTok = document.getElementById("num-tokens");
-  if (numTok) numTok.value = appSettings.maxTokens || 256;
+  const tokVal = appSettings.maxTokens || 2048;
+  if (numTok) numTok.value = tokVal;
+  syncTokenPresetButtons(tokVal);
   const apiUrlEl = document.getElementById("set-api-url");
   if (apiUrlEl) apiUrlEl.textContent = `${window.location.origin}/v1`;
 }
@@ -528,16 +575,30 @@ function applySettingsToUI() {
 function populateSettingsModal() {
   document.getElementById("set-lang").value = appSettings.lang || "en";
   document.getElementById("set-nickname").value = appSettings.nickname || "@you";
-  document.getElementById("set-device").value = appSettings.device || "auto";
-  document.getElementById("set-vram").value = appSettings.vramGb || 4;
-  document.getElementById("set-vram-val").textContent = `${appSettings.vramGb || 4} ${t("gb_unit")}`;
+  const lim = lastHardware?.limits || {};
+  document.getElementById("set-device").value = lim.device || appSettings.device || "auto";
+  const vramVal = lim.vram_limit_gb ?? appSettings.vramGb ?? 0;
+  const ramVal = lim.ram_limit_gb ?? appSettings.ramGb ?? 8;
+  const cpuVal = lim.cpu_threads ?? appSettings.cpuThreads ?? 4;
+  const setVram = document.getElementById("set-vram");
+  const setRam = document.getElementById("set-ram");
+  const setCpu = document.getElementById("set-cpu");
+  if (setVram) setVram.value = vramVal;
+  if (setRam) setRam.value = ramVal;
+  if (setCpu) setCpu.value = cpuVal;
+  const vramLbl = document.getElementById("set-vram-val");
+  if (vramLbl) vramLbl.textContent = `${vramVal} ${t("gb_unit")}`;
+  const ramLbl = document.getElementById("set-ram-val");
+  if (ramLbl) ramLbl.textContent = `${ramVal} ${t("gb_unit")}`;
+  const cpuLbl = document.getElementById("set-cpu-val");
+  if (cpuLbl) cpuLbl.textContent = `${cpuVal}`;
   document.getElementById("set-auto-slice").checked = !!appSettings.autoSlice;
   document.getElementById("set-rotate-chain").checked = !!appSettings.rotateChain;
   document.getElementById("set-default-tee").checked = !!appSettings.defaultTee;
   document.getElementById("set-dtype").value = appSettings.dtype || "float16";
   document.getElementById("set-temp").value = appSettings.temp;
   document.getElementById("set-rep").value = appSettings.rep;
-  document.getElementById("set-max-tokens").value = appSettings.maxTokens || 256;
+  document.getElementById("set-max-tokens").value = appSettings.maxTokens || 2048;
   document.getElementById("set-dht").checked = !!appSettings.dht;
   const askDel = document.getElementById("set-ask-delete-weights");
   if (askDel) askDel.checked = appSettings.askDeleteWeights !== false;
@@ -591,54 +652,188 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ============================================================
-// MARKDOWN & CODE BLOCK RENDERER (XSS-safe)
+// RICH MARKDOWN, SYNTAX HIGHLIGHTING & UNIVERSAL FILE PREVIEW
 // ============================================================
 
 function renderMarkdownSafe(raw) {
-  const text = String(raw || "");
-  if (!text) return "";
-
-  const parts = [];
-  const fenceRe = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
-  let lastIdx = 0;
-  let match;
-
-  while ((match = fenceRe.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      parts.push({ type: "text", content: text.slice(lastIdx, match.index) });
-    }
-    parts.push({ type: "code", lang: match[1] || "text", content: match[2].replace(/\n$/, "") });
-    lastIdx = fenceRe.lastIndex;
+  if (window.StrataFormatter) {
+    return window.StrataFormatter.renderMarkdown(raw, {
+      copyLabel: t("copy"),
+      previewLabel: t("preview_label"),
+    });
   }
-  if (lastIdx < text.length) {
-    parts.push({ type: "text", content: text.slice(lastIdx) });
+  return `<p>${escapeHtml(raw || "").replace(/\n/g, "<br>")}</p>`;
+}
+
+function renderFileContentInto(container, fileObj, mode = "rendered") {
+  if (!container || !fileObj) return;
+  const fmt = window.StrataFormatter;
+  const kind = fileObj.kind || (fmt ? fmt.detectFileMeta(fileObj.name, fileObj.mime).kind : "text");
+  const lang = fileObj.lang || (fmt ? fmt.detectFileMeta(fileObj.name, fileObj.mime).lang : "text");
+
+  if (kind === "image" && mode !== "source") {
+    const src = fileObj.dataUrl || fileObj.raw_url || "";
+    container.innerHTML = src
+      ? `<div class="preview-img-stage">
+           <img src="${escapeHtml(src)}" alt="${escapeHtml(fileObj.name)}" />
+           <div class="muted mono" style="font-size:11px;">${escapeHtml(fileObj.name)}${fileObj.size ? " · " + fmt.formatBytes(fileObj.size) : ""}</div>
+         </div>`
+      : `<div class="muted">${isRu() ? "Нет данных изображения" : "Image source unavailable"}</div>`;
+    return;
   }
 
-  return parts
-    .map((part) => {
-      if (part.type === "code") {
-        const escaped = escapeHtml(part.content);
-        const encoded = encodeURIComponent(part.content);
-        return `
-          <div class="code-block-wrap">
-            <div class="code-block-head">
-              <span class="mono">${escapeHtml(part.lang)}</span>
-              <button type="button" class="code-copy-btn" data-copy-code="${encoded}">${escapeHtml(t("copy"))}</button>
-            </div>
-            <pre class="code-block-pre"><code>${escaped}</code></pre>
-          </div>`;
-      }
-      const html = escapeHtml(part.content)
-        .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\n\n+/g, "</p><p>")
-        .replace(/\n/g, "<br>");
-      return `<p>${html}</p>`;
-    })
-    .join("");
+  if (kind === "pdf" && mode !== "source") {
+    const src = fileObj.dataUrl || fileObj.raw_url || "";
+    container.innerHTML = src
+      ? `<iframe class="preview-iframe" src="${escapeHtml(src)}" title="${escapeHtml(fileObj.name)}"></iframe>`
+      : `<div class="muted">PDF preview unavailable</div>`;
+    return;
+  }
+
+  if (kind === "binary") {
+    container.innerHTML = `
+      <div class="empty-lobby-card">
+        <div class="empty-title">${escapeHtml(fileObj.name)}</div>
+        <p class="subtitle">${isRu() ? "Бинарный файл" : "Binary file"} · ${fmt ? fmt.formatBytes(fileObj.size) : ""}</p>
+      </div>`;
+    return;
+  }
+
+  const content = String(fileObj.content ?? "");
+
+  if (kind === "markdown" && mode !== "source") {
+    container.innerHTML = `<div class="md-preview-body">${renderMarkdownSafe(content)}</div>`;
+    bindCodeCopyButtons(container);
+    return;
+  }
+
+  if (kind === "html" && mode !== "source") {
+    container.innerHTML = `<iframe class="preview-iframe" sandbox="allow-scripts" srcdoc="${escapeHtml(content)}" title="${escapeHtml(fileObj.name)}"></iframe>`;
+    return;
+  }
+
+  if (kind === "csv" && mode !== "source" && fmt) {
+    container.innerHTML = fmt.renderCsvTable(content);
+    return;
+  }
+
+  if (kind === "json" && mode !== "source" && fmt) {
+    let pretty = content;
+    try {
+      pretty = JSON.stringify(JSON.parse(content), null, 2);
+    } catch (_) {}
+    container.innerHTML = fmt.renderCodeWithLineNumbers(pretty, "json");
+    return;
+  }
+
+  if (fmt) {
+    container.innerHTML = fmt.renderCodeWithLineNumbers(content, lang);
+  } else {
+    container.innerHTML = `<pre class="code-block-pre"><code>${escapeHtml(content)}</code></pre>`;
+  }
+}
+
+function openFilePreviewModal(fileObj) {
+  if (!fileObj) return;
+  const fmt = window.StrataFormatter;
+  const meta = fmt ? fmt.detectFileMeta(fileObj.name, fileObj.mime) : { kind: "text", lang: "text", badge: "FILE" };
+  currentPreviewFile = {
+    ...fileObj,
+    kind: fileObj.kind || meta.kind,
+    lang: fileObj.lang || meta.lang,
+    badge: meta.badge,
+  };
+  currentPreviewMode = "rendered";
+
+  document.getElementById("fp-badge").textContent = currentPreviewFile.badge || "FILE";
+  document.getElementById("fp-title").textContent = currentPreviewFile.name || "Preview";
+  const metaParts = [];
+  if (currentPreviewFile.size) metaParts.push(fmt ? fmt.formatBytes(currentPreviewFile.size) : `${currentPreviewFile.size} B`);
+  if (currentPreviewFile.lines) metaParts.push(`${currentPreviewFile.lines}L`);
+  document.getElementById("fp-meta").textContent = metaParts.join(" · ");
+
+  const hasToggle = ["markdown", "html", "csv", "json"].includes(currentPreviewFile.kind) || (currentPreviewFile.kind === "image" && Boolean(currentPreviewFile.content));
+  const tabsEl = document.getElementById("fp-mode-tabs");
+  if (tabsEl) tabsEl.classList.toggle("hidden", !hasToggle);
+  document.getElementById("btn-fp-rendered")?.classList.add("active");
+  document.getElementById("btn-fp-source")?.classList.remove("active");
+
+  const copyBtn = document.getElementById("btn-fp-copy");
+  if (copyBtn) copyBtn.classList.toggle("hidden", !currentPreviewFile.content);
+  const attachBtn = document.getElementById("btn-fp-attach");
+  if (attachBtn) attachBtn.classList.toggle("hidden", !currentPreviewFile.content && !currentPreviewFile.dataUrl);
+
+  renderFileContentInto(document.getElementById("fp-body"), currentPreviewFile, "rendered");
+  openModal("modal-file-preview");
+}
+
+document.getElementById("btn-fp-rendered")?.addEventListener("click", () => {
+  if (!currentPreviewFile) return;
+  currentPreviewMode = "rendered";
+  document.getElementById("btn-fp-rendered")?.classList.add("active");
+  document.getElementById("btn-fp-source")?.classList.remove("active");
+  renderFileContentInto(document.getElementById("fp-body"), currentPreviewFile, "rendered");
+});
+
+document.getElementById("btn-fp-source")?.addEventListener("click", () => {
+  if (!currentPreviewFile) return;
+  currentPreviewMode = "source";
+  document.getElementById("btn-fp-source")?.classList.add("active");
+  document.getElementById("btn-fp-rendered")?.classList.remove("active");
+  renderFileContentInto(document.getElementById("fp-body"), currentPreviewFile, "source");
+});
+
+document.getElementById("btn-fp-copy")?.addEventListener("click", async () => {
+  if (!currentPreviewFile?.content) return;
+  try {
+    await navigator.clipboard.writeText(currentPreviewFile.content);
+    showToast(t("copied"));
+  } catch (_) {}
+});
+
+document.getElementById("btn-fp-attach")?.addEventListener("click", () => {
+  if (!currentPreviewFile) return;
+  attachedFiles.push({
+    name: currentPreviewFile.name,
+    content: String(currentPreviewFile.content || "").slice(0, 24000),
+    kind: currentPreviewFile.kind,
+    size: currentPreviewFile.size || String(currentPreviewFile.content || "").length,
+    dataUrl: currentPreviewFile.dataUrl || null,
+  });
+  renderAttachments();
+  syncComposerHeight();
+  closeModal("modal-file-preview");
+  showToast(isRu() ? `Добавлено в контекст: ${currentPreviewFile.name}` : `Attached: ${currentPreviewFile.name}`);
+});
+
+async function openWorkspaceFilePreviewByPath(filePath) {
+  const clean = String(filePath || "").trim().replace(/^[/\\]+/, "");
+  if (!clean) return;
+  const proj = getActiveProject();
+  const rootPath = proj.path || serverCwd;
+  if (!rootPath) {
+    showToast(isRu() ? "Укажите папку проекта для предпросмотра файлов" : "Bind a project folder to preview files");
+    return;
+  }
+  // If absolute path under rootPath, convert to relative
+  let rel = clean;
+  const normRoot = rootPath.replace(/\\/g, "/").replace(/\/$/, "");
+  const normClean = clean.replace(/\\/g, "/");
+  if (normClean.toLowerCase().startsWith(normRoot.toLowerCase() + "/")) {
+    rel = normClean.slice(normRoot.length + 1);
+  }
+  try {
+    const resp = await fetch(`/api/workspace/file?root=${encodeURIComponent(rootPath)}&rel=${encodeURIComponent(rel)}`);
+    if (!resp.ok) throw new Error((await resp.json()).detail || "File not found");
+    const data = await resp.json();
+    openFilePreviewModal(data);
+  } catch (err) {
+    showToast(`${clean}: ${err.message}`);
+  }
 }
 
 function bindCodeCopyButtons(container) {
+  if (!container) return;
   container.querySelectorAll("[data-copy-code]").forEach((btn) => {
     if (btn._bound) return;
     btn._bound = true;
@@ -649,6 +844,52 @@ function bindCodeCopyButtons(container) {
         btn.textContent = t("copied");
         setTimeout(() => { btn.textContent = t("copy"); }, 1400);
       } catch (_) {}
+    });
+  });
+
+  container.querySelectorAll("[data-preview-code]").forEach((btn) => {
+    if (btn._bound) return;
+    btn._bound = true;
+    btn.addEventListener("click", () => {
+      const code = decodeURIComponent(btn.dataset.previewCode || "");
+      const lang = (btn.dataset.previewLang || "text").toLowerCase();
+      const extMap = { html: "preview.html", htm: "preview.html", svg: "preview.svg", md: "preview.md", markdown: "preview.md", json: "data.json", csv: "table.csv", tsv: "table.tsv" };
+      const name = extMap[lang] || `snippet.${lang}`;
+      const isSvg = lang === "svg";
+      openFilePreviewModal({
+        name,
+        content: code,
+        kind: isSvg ? "image" : undefined,
+        dataUrl: isSvg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(code)}` : null,
+        size: code.length,
+        lines: code.split("\n").length,
+      });
+    });
+  });
+
+  container.querySelectorAll("[data-preview-file]").forEach((btn) => {
+    if (btn._bound) return;
+    btn._bound = true;
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.previewFile || "";
+      const att = attachedFiles.find((f) => f.name === target);
+      if (att) {
+        openFilePreviewModal(att);
+      } else {
+        openWorkspaceFilePreviewByPath(target);
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-preview-img-src]").forEach((img) => {
+    if (img._bound) return;
+    img._bound = true;
+    img.addEventListener("click", () => {
+      openFilePreviewModal({
+        name: img.dataset.previewImgName || "image",
+        kind: "image",
+        dataUrl: img.dataset.previewImgSrc,
+      });
     });
   });
 }
@@ -1819,7 +2060,8 @@ async function refreshWorkspaceTree() {
           return `<div class="ws-tree-item ws-tree-dir" style="padding-left:${pad}px;">▸ ${escapeHtml(ent.name)}/</div>`;
         }
         const active = wsCurrentFileRel === ent.rel ? "active" : "";
-        return `<button type="button" class="ws-tree-item ${active}" style="padding-left:${pad}px;" data-ws-file="${escapeHtml(ent.rel)}"><span class="truncate">${escapeHtml(ent.name)}</span></button>`;
+        const badge = window.StrataFormatter ? window.StrataFormatter.detectFileMeta(ent.name).badge : "";
+        return `<button type="button" class="ws-tree-item ${active}" style="padding-left:${pad}px;" data-ws-file="${escapeHtml(ent.rel)}"><span class="ws-file-badge mono">${escapeHtml(badge)}</span><span class="truncate">${escapeHtml(ent.name)}</span></button>`;
       })
       .join("");
 
@@ -1831,20 +2073,59 @@ async function refreshWorkspaceTree() {
   }
 }
 
+function applyWorkspaceViewMode(mode) {
+  const previewPane = document.getElementById("ws-preview-pane");
+  const editorTa = document.getElementById("ws-editor-textarea");
+  const btnPrev = document.getElementById("btn-ws-mode-preview");
+  const btnEdit = document.getElementById("btn-ws-mode-edit");
+  const btnSave = document.getElementById("btn-ws-save-file");
+  const editable = Boolean(wsCurrentFile && wsCurrentFile.editable !== false);
+
+  wsViewMode = !editable ? "preview" : mode;
+  if (btnEdit) btnEdit.disabled = !editable;
+  if (btnSave) btnSave.classList.toggle("hidden", !editable || wsViewMode !== "edit");
+  if (btnPrev) btnPrev.classList.toggle("active", wsViewMode === "preview");
+  if (btnEdit) btnEdit.classList.toggle("active", wsViewMode === "edit");
+
+  if (previewPane) previewPane.classList.toggle("hidden", wsViewMode !== "preview");
+  if (editorTa) editorTa.classList.toggle("hidden", wsViewMode !== "edit");
+
+  if (wsViewMode === "preview" && previewPane && wsCurrentFile) {
+    const fileForRender = {
+      ...wsCurrentFile,
+      content: editable && editorTa ? editorTa.value : wsCurrentFile.content,
+    };
+    renderFileContentInto(previewPane, fileForRender, "rendered");
+  }
+}
+
 async function openWorkspaceFile(rootPath, rel) {
   try {
     const resp = await fetch(`/api/workspace/file?root=${encodeURIComponent(rootPath)}&rel=${encodeURIComponent(rel)}`);
     if (!resp.ok) throw new Error((await resp.json()).detail || "Could not read file");
     const data = await resp.json();
     wsCurrentFileRel = data.rel;
+    wsCurrentFile = data;
     document.getElementById("ws-editor-filename").textContent = data.rel;
-    document.getElementById("ws-editor-textarea").value = data.content;
+    document.getElementById("ws-editor-textarea").value = data.content || "";
     document.getElementById("ws-editor-wrap").classList.remove("hidden");
+    applyWorkspaceViewMode("preview");
     refreshWorkspaceTree();
   } catch (err) {
     showToast(err.message);
   }
 }
+
+document.getElementById("btn-ws-mode-preview")?.addEventListener("click", () => applyWorkspaceViewMode("preview"));
+document.getElementById("btn-ws-mode-edit")?.addEventListener("click", () => applyWorkspaceViewMode("edit"));
+document.getElementById("btn-ws-expand-preview")?.addEventListener("click", () => {
+  if (!wsCurrentFile) return;
+  const ta = document.getElementById("ws-editor-textarea");
+  openFilePreviewModal({
+    ...wsCurrentFile,
+    content: wsCurrentFile.editable !== false && ta ? ta.value : wsCurrentFile.content,
+  });
+});
 
 document.getElementById("btn-toggle-workspace").addEventListener("click", () => {
   wsOpen = !wsOpen;
@@ -1918,9 +2199,15 @@ document.getElementById("btn-ws-save-file").addEventListener("click", async () =
 });
 
 document.getElementById("btn-ws-attach-file").addEventListener("click", () => {
-  if (!wsCurrentFileRel) return;
-  const content = document.getElementById("ws-editor-textarea").value.slice(0, 8000);
-  attachedFiles.push({ name: wsCurrentFileRel, content });
+  if (!wsCurrentFileRel || !wsCurrentFile) return;
+  const content = wsCurrentFile.editable !== false ? document.getElementById("ws-editor-textarea").value.slice(0, 24000) : "";
+  attachedFiles.push({
+    name: wsCurrentFileRel,
+    content,
+    kind: wsCurrentFile.kind,
+    size: wsCurrentFile.size || content.length,
+    raw_url: wsCurrentFile.raw_url || null,
+  });
   renderAttachments();
   syncComposerHeight();
   showToast(isRu() ? `Добавлено в контекст: ${wsCurrentFileRel}` : `Attached to chat: ${wsCurrentFileRel}`);
@@ -2204,6 +2491,49 @@ document.getElementById("btn-new-chat").addEventListener("click", () => {
 
 let attachedFiles = [];
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function addLocalFilesToAttachments(fileList) {
+  const fmt = window.StrataFormatter;
+  for (const file of Array.from(fileList || [])) {
+    try {
+      const meta = fmt ? fmt.detectFileMeta(file.name, file.type) : { kind: "text", lang: "text" };
+      if (meta.kind === "image" || meta.kind === "pdf") {
+        const dataUrl = await readFileAsDataUrl(file);
+        attachedFiles.push({
+          name: file.name,
+          kind: meta.kind,
+          lang: meta.lang,
+          mime: file.type,
+          size: file.size,
+          dataUrl,
+          content: "",
+        });
+      } else {
+        const text = (await file.text()).slice(0, 24000);
+        attachedFiles.push({
+          name: file.name,
+          kind: meta.kind,
+          lang: meta.lang,
+          mime: file.type,
+          size: file.size,
+          content: text,
+          lines: text.split("\n").length,
+        });
+      }
+    } catch (_) {}
+  }
+  renderAttachments();
+  syncComposerHeight();
+}
+
 function renderAttachments() {
   const wrap = document.getElementById("chat-attachments");
   if (!wrap) return;
@@ -2212,15 +2542,32 @@ function renderAttachments() {
     wrap.innerHTML = "";
     return;
   }
+  const fmt = window.StrataFormatter;
   wrap.classList.remove("hidden");
   wrap.innerHTML = attachedFiles
-    .map(
-      (f, idx) =>
-        `<span class="att-chip"><span>${escapeHtml(f.name)}</span><button type="button" data-rm-file="${idx}">×</button></span>`
-    )
+    .map((f, idx) => {
+      const meta = fmt ? fmt.detectFileMeta(f.name, f.mime) : { kind: "text", badge: "FILE" };
+      const thumbSrc = f.dataUrl || f.raw_url || "";
+      const leftIcon =
+        (f.kind === "image" || meta.kind === "image") && thumbSrc
+          ? `<img src="${escapeHtml(thumbSrc)}" alt="" class="att-thumb" />`
+          : `<span class="md-file-badge mono">${escapeHtml(meta.badge)}</span>`;
+      const sizeStr = f.size && fmt ? `<span class="muted mono" style="font-size:10px;">${fmt.formatBytes(f.size)}</span>` : "";
+      return `<span class="att-chip" data-preview-att="${idx}" title="${isRu() ? "Нажмите для предпросмотра" : "Click to preview"}">${leftIcon}<span class="truncate" style="max-width:160px;">${escapeHtml(f.name)}</span>${sizeStr}<button type="button" data-rm-file="${idx}" title="Remove">×</button></span>`;
+    })
     .join("");
+
+  wrap.querySelectorAll("[data-preview-att]").forEach((chip) => {
+    chip.addEventListener("click", (e) => {
+      if (e.target.closest("[data-rm-file]")) return;
+      const item = attachedFiles[Number(chip.dataset.previewAtt)];
+      if (item) openFilePreviewModal(item);
+    });
+  });
+
   wrap.querySelectorAll("[data-rm-file]").forEach((b) => {
-    b.addEventListener("click", () => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
       attachedFiles.splice(Number(b.dataset.rmFile), 1);
       renderAttachments();
       syncComposerHeight();
@@ -2233,18 +2580,33 @@ document.getElementById("btn-attach-ctx").addEventListener("click", () => {
 });
 
 document.getElementById("file-attach-input").addEventListener("change", async (e) => {
-  for (const file of Array.from(e.target.files || [])) {
-    try {
-      const text = (await file.text()).slice(0, 8000);
-      attachedFiles.push({ name: file.name, content: text });
-    } catch (_) {}
-  }
+  await addLocalFilesToAttachments(e.target.files);
   e.target.value = "";
-  renderAttachments();
-  syncComposerHeight();
 });
 
-function appendMsg(cls, text) {
+// Drag & Drop files onto chat composer
+const composerCardEl = document.querySelector(".composer-card");
+if (composerCardEl) {
+  ["dragenter", "dragover"].forEach((evName) => {
+    composerCardEl.addEventListener(evName, (e) => {
+      e.preventDefault();
+      composerCardEl.classList.add("drag-over");
+    });
+  });
+  ["dragleave", "drop"].forEach((evName) => {
+    composerCardEl.addEventListener(evName, (e) => {
+      e.preventDefault();
+      composerCardEl.classList.remove("drag-over");
+    });
+  });
+  composerCardEl.addEventListener("drop", async (e) => {
+    if (e.dataTransfer?.files?.length) {
+      await addLocalFilesToAttachments(e.dataTransfer.files);
+    }
+  });
+}
+
+function appendMsg(cls, text, attachments = null) {
   const empty = document.getElementById("chat-empty-state");
   if (empty) empty.classList.add("hidden");
   const log = document.getElementById("chat-log");
@@ -2253,6 +2615,35 @@ function appendMsg(cls, text) {
   if (cls === "assistant") {
     div.innerHTML = renderMarkdownSafe(text);
     bindCodeCopyButtons(div);
+  } else if (cls === "user") {
+    const fmt = window.StrataFormatter;
+    let attHtml = "";
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      const cards = attachments
+        .map((f, idx) => {
+          const meta = fmt ? fmt.detectFileMeta(f.name, f.mime) : { kind: "text", badge: "FILE" };
+          const thumbSrc = f.dataUrl || f.raw_url || "";
+          const visual =
+            (f.kind === "image" || meta.kind === "image") && thumbSrc
+              ? `<img src="${escapeHtml(thumbSrc)}" alt="" class="msg-att-thumb" />`
+              : `<span class="md-file-badge mono">${escapeHtml(meta.badge)}</span>`;
+          const sz = f.size && fmt ? `<div class="muted mono" style="font-size:10px;">${fmt.formatBytes(f.size)}</div>` : "";
+          return `<button type="button" class="msg-att-card" data-msg-att="${idx}">${visual}<div style="min-width:0;text-align:left;"><div class="truncate">${escapeHtml(f.name)}</div>${sz}</div></button>`;
+        })
+        .join("");
+      attHtml = `<div class="msg-attachments">${cards}</div>`;
+    }
+    const bodyHtml = text ? `<div class="msg-user-body">${renderMarkdownSafe(text)}</div>` : "";
+    div.innerHTML = attHtml + bodyHtml;
+    bindCodeCopyButtons(div);
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      div.querySelectorAll("[data-msg-att]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const f = attachments[Number(btn.dataset.msgAtt)];
+          if (f) openFilePreviewModal(f);
+        });
+      });
+    }
   } else if (cls === "danger") {
     const span = document.createElement("span");
     span.textContent = text;
@@ -2334,20 +2725,23 @@ async function sendPrompt() {
   const rawPrompt = input.value.trim();
   if (!rawPrompt && !attachedFiles.length) return;
 
-  const filePrefix = attachedFiles.length
-    ? attachedFiles.map((f) => `[File: ${f.name}]\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n") + "\n\n"
+  const sentAttachments = attachedFiles.slice();
+  const textAttachments = sentAttachments.filter((f) => f.content);
+  const filePrefix = textAttachments.length
+    ? textAttachments.map((f) => `[File: ${f.name}]\n\`\`\`${f.lang || ""}\n${f.content}\n\`\`\``).join("\n\n") + "\n\n"
     : "";
-  const prompt = filePrefix + rawPrompt;
-  const displayPrompt = attachedFiles.length
-    ? `${attachedFiles.map((f) => `[${f.name}]`).join("  ")}\n${rawPrompt}`
-    : rawPrompt;
+  const mediaNote = sentAttachments
+    .filter((f) => !f.content)
+    .map((f) => `[Attached ${f.kind || "file"}: ${f.name}]`)
+    .join(" ");
+  const prompt = (filePrefix + (mediaNote ? mediaNote + "\n" : "") + rawPrompt).trim();
 
   attachedFiles = [];
   renderAttachments();
   input.value = "";
   syncComposerHeight();
 
-  appendMsg("user", displayPrompt);
+  appendMsg("user", rawPrompt, sentAttachments);
   chatHistory.push({ role: "user", content: prompt });
   const assistantEl = appendMsg("assistant", "");
 
@@ -2358,7 +2752,7 @@ async function sendPrompt() {
   const payload = {
     messages: chatHistory,
     system_prompt: buildActiveSystemPrompt(),
-    max_new_tokens: parseInt(document.getElementById("num-tokens").value, 10) || 256,
+    max_new_tokens: parseInt(document.getElementById("num-tokens").value, 10) || 2048,
     require_tee: document.getElementById("chk-tee").checked,
     spot_check_rate: document.getElementById("chk-spot").checked ? 0.35 : 0.0,
     temperature: parseFloat(document.getElementById("num-temp").value) || 0.7,
@@ -2645,22 +3039,297 @@ async function refreshStatus() {
   } catch (_) {}
 }
 
-document.getElementById("rng-power").addEventListener("input", (e) => {
+// ============================================================
+// HARDWARE MONITOR (GPU / CPU / RAM) & RESOURCE LIMITS (VRAM / RAM / CPU)
+// ============================================================
+
+function renderHardwareCardsHtml(hw) {
+  if (!hw) return "";
+  const cpu = hw.cpu || {};
+  const ram = hw.ram || {};
+  const gpu = hw.primary_gpu || null;
+  const lim = hw.limits || {};
+  const gb = t("gb_unit");
+
+  // 1. GPU / VRAM card
+  const gpuName = gpu ? gpu.name : (isRu() ? "Дискретная GPU не найдена" : "No discrete GPU detected");
+  const vramTotal = gpu ? Number(gpu.total_vram_gb || 0) : 0;
+  const vramUsed = gpu && gpu.used_vram_gb !== null && gpu.used_vram_gb !== undefined ? Number(gpu.used_vram_gb) : null;
+  const vramPct = vramTotal > 0 && vramUsed !== null ? Math.min(100, Math.round((vramUsed / vramTotal) * 100)) : 0;
+  const vramLimPct = vramTotal > 0 ? Math.min(100, Math.round(((lim.vram_limit_gb || 0) / vramTotal) * 100)) : 0;
+  const gpuTag = gpu
+    ? (hw.cuda_available ? "CUDA" : (gpu.vendor || "GPU"))
+    : "CPU";
+  const gpuStatsLeft = vramTotal > 0
+    ? (vramUsed !== null
+      ? `${isRu() ? "Занято" : "Used"} ${vramUsed.toFixed(1)} / ${vramTotal.toFixed(1)} ${gb}`
+      : `${isRu() ? "Всего" : "Total"} ${vramTotal.toFixed(1)} ${gb}`)
+    : (isRu() ? "Нет VRAM" : "No VRAM");
+  const gpuStatsRight = gpu && gpu.utilization_pct !== null && gpu.utilization_pct !== undefined
+    ? `${Math.round(gpu.utilization_pct)}%`
+    : (vramTotal > 0 ? `${isRu() ? "Лимит" : "Limit"} ${lim.vram_limit_gb ?? 0} ${gb}` : "");
+
+  // 2. RAM card
+  const ramTotal = Number(ram.total_gb || 0);
+  const ramUsed = Number(ram.used_gb || 0);
+  const ramPct = ramTotal > 0 ? Math.min(100, Math.round((ramUsed / ramTotal) * 100)) : 0;
+  const ramLimPct = ramTotal > 0 ? Math.min(100, Math.round(((lim.ram_limit_gb || 0) / ramTotal) * 100)) : 0;
+  const procRam = Number(ram.process_gb || 0);
+  const ramName = `${ramTotal.toFixed(1)} ${gb} RAM${procRam > 0 ? ` · Strata ${procRam.toFixed(2)} ${gb}` : ""}`;
+
+  // 3. CPU card
+  const cpuName = cpu.name || "CPU";
+  const cpuCores = Number(cpu.logical_cores || 1);
+  const cpuUsage = Number(cpu.usage_pct || 0);
+  const cpuThreads = Number(lim.cpu_threads || cpu.torch_threads || 1);
+  const cpuLimPct = Math.min(100, Math.round((cpuThreads / cpuCores) * 100));
+
+  return `
+    <div class="hw-meter-card">
+      <div class="hw-meter-top">
+        <span class="hw-meter-label">GPU · VRAM</span>
+        <span class="badge ${hw.cuda_available ? "accent" : ""}">${escapeHtml(gpuTag)}</span>
+      </div>
+      <div class="hw-meter-name" title="${escapeHtml(gpuName)}">${escapeHtml(gpuName)}</div>
+      <div class="hw-bar-track">
+        <div class="hw-bar-used" style="width:${vramPct}%"></div>
+        ${vramTotal > 0 ? `<div class="hw-bar-limit-marker" style="left:${vramLimPct}%" title="Limit: ${lim.vram_limit_gb} GB"></div>` : ""}
+      </div>
+      <div class="hw-meter-stats mono">
+        <span>${escapeHtml(gpuStatsLeft)}</span>
+        <span>${escapeHtml(gpuStatsRight)}</span>
+      </div>
+    </div>
+
+    <div class="hw-meter-card">
+      <div class="hw-meter-top">
+        <span class="hw-meter-label">RAM</span>
+        <span class="badge">${ramPct}%</span>
+      </div>
+      <div class="hw-meter-name" title="${escapeHtml(ramName)}">${escapeHtml(ramName)}</div>
+      <div class="hw-bar-track">
+        <div class="hw-bar-used ram" style="width:${ramPct}%"></div>
+        <div class="hw-bar-limit-marker" style="left:${ramLimPct}%" title="Limit: ${lim.ram_limit_gb} GB"></div>
+      </div>
+      <div class="hw-meter-stats mono">
+        <span>${isRu() ? "Занято" : "Used"} ${ramUsed.toFixed(1)} / ${ramTotal.toFixed(1)} ${gb}</span>
+        <span>${isRu() ? "Лимит" : "Limit"} ${lim.ram_limit_gb ?? 0} ${gb}</span>
+      </div>
+    </div>
+
+    <div class="hw-meter-card">
+      <div class="hw-meter-top">
+        <span class="hw-meter-label">CPU</span>
+        <span class="badge">${cpuCores}T</span>
+      </div>
+      <div class="hw-meter-name" title="${escapeHtml(cpuName)}">${escapeHtml(cpuName)}</div>
+      <div class="hw-bar-track">
+        <div class="hw-bar-used cpu" style="width:${Math.min(100, Math.round(cpuUsage))}%"></div>
+        <div class="hw-bar-limit-marker" style="left:${cpuLimPct}%" title="Threads: ${cpuThreads}"></div>
+      </div>
+      <div class="hw-meter-stats mono">
+        <span>${isRu() ? "Загрузка" : "Load"} ${cpuUsage.toFixed(1)}%</span>
+        <span>Strata: ${cpuThreads}/${cpuCores}</span>
+      </div>
+    </div>`;
+}
+
+function syncHardwareUI(hw, forceSliders = false) {
+  if (!hw) return;
+  const gb = t("gb_unit");
+  const cpu = hw.cpu || {};
+  const ram = hw.ram || {};
+  const gpu = hw.primary_gpu || null;
+  const lim = hw.limits || {};
+
+  const cardsHtml = renderHardwareCardsHtml(hw);
+  const nodeCards = document.getElementById("node-hw-cards");
+  const setCards = document.getElementById("set-hw-cards");
+  if (nodeCards) nodeCards.innerHTML = cardsHtml;
+  if (setCards) setCards.innerHTML = cardsHtml;
+
+  // Sidebar compact hardware line
+  const sbHw = document.getElementById("sb-hw-text");
+  if (sbHw) {
+    const gpuPart = gpu && gpu.total_vram_gb > 0
+      ? (gpu.used_vram_gb !== null && gpu.used_vram_gb !== undefined
+        ? `GPU ${Number(gpu.used_vram_gb).toFixed(1)}/${Number(gpu.total_vram_gb).toFixed(0)}G`
+        : `GPU ${Number(gpu.total_vram_gb).toFixed(0)}G`)
+      : "GPU —";
+    const ramPart = `RAM ${Number(ram.used_gb || 0).toFixed(1)}/${Number(ram.total_gb || 0).toFixed(0)}G`;
+    const cpuPart = `CPU ${Math.round(cpu.usage_pct || 0)}%`;
+    sbHw.textContent = `${gpuPart} · ${ramPart} · ${cpuPart}`;
+  }
+
+  // Configure real hardware ranges for sliders
+  const maxVram = gpu && gpu.total_vram_gb > 0 ? Math.max(0.5, Number(gpu.total_vram_gb)) : 0;
+  const maxRam = Math.max(2, Math.floor(Number(ram.total_gb || 8) * 2) / 2);
+  const maxCpu = Math.max(1, Number(cpu.logical_cores || 4));
+
+  const setRange = (el, min, max, step, val, disabled = false) => {
+    if (!el) return;
+    el.min = String(min);
+    el.max = String(max);
+    el.step = String(step);
+    el.disabled = disabled;
+    if (forceSliders || !hwUserDirty) {
+      el.value = String(val);
+    }
+  };
+
+  setRange(document.getElementById("rng-node-vram"), 0, maxVram || 0, 0.5, lim.vram_limit_gb ?? 0, maxVram === 0);
+  setRange(document.getElementById("rng-node-ram"), 1, maxRam, 0.5, lim.ram_limit_gb ?? Math.min(8, maxRam));
+  setRange(document.getElementById("rng-node-cpu"), 1, maxCpu, 1, lim.cpu_threads ?? Math.max(1, Math.floor(maxCpu * 0.75)));
+  setRange(document.getElementById("rng-power"), 5, 100, 5, lim.power_limit_pct ?? 50);
+
+  setRange(document.getElementById("set-vram"), 0, maxVram || 0, 0.5, lim.vram_limit_gb ?? 0, maxVram === 0);
+  setRange(document.getElementById("set-ram"), 1, maxRam, 0.5, lim.ram_limit_gb ?? Math.min(8, maxRam));
+  setRange(document.getElementById("set-cpu"), 1, maxCpu, 1, lim.cpu_threads ?? Math.max(1, Math.floor(maxCpu * 0.75)));
+
+  if (forceSliders || !hwUserDirty) {
+    const vVal = Number(document.getElementById("rng-node-vram")?.value || 0);
+    const rVal = Number(document.getElementById("rng-node-ram")?.value || 8);
+    const cVal = Number(document.getElementById("rng-node-cpu")?.value || 4);
+    const pVal = Number(document.getElementById("rng-power")?.value || 50);
+
+    const lblNodeVram = document.getElementById("lbl-node-vram");
+    if (lblNodeVram) lblNodeVram.textContent = maxVram > 0 ? `${vVal} / ${maxVram} ${gb}` : (isRu() ? "Нет GPU" : "No GPU");
+    const lblNodeRam = document.getElementById("lbl-node-ram");
+    if (lblNodeRam) lblNodeRam.textContent = `${rVal} / ${maxRam} ${gb}`;
+    const lblNodeCpu = document.getElementById("lbl-node-cpu");
+    if (lblNodeCpu) lblNodeCpu.textContent = `${cVal} / ${maxCpu}`;
+    const lblPow = document.getElementById("lbl-power");
+    if (lblPow) lblPow.textContent = `${pVal}%`;
+
+    const setVramVal = document.getElementById("set-vram-val");
+    if (setVramVal) setVramVal.textContent = maxVram > 0 ? `${vVal} ${gb}` : "0";
+    const setRamVal = document.getElementById("set-ram-val");
+    if (setRamVal) setRamVal.textContent = `${rVal} ${gb}`;
+    const setCpuVal = document.getElementById("set-cpu-val");
+    if (setCpuVal) setCpuVal.textContent = `${cVal}/${maxCpu}`;
+  }
+
+  const hintVram = document.getElementById("hint-node-vram");
+  if (hintVram) {
+    hintVram.textContent = gpu
+      ? `${gpu.name}${gpu.used_vram_gb !== null && gpu.used_vram_gb !== undefined ? ` · ${isRu() ? "занято" : "used"} ${gpu.used_vram_gb} ${gb}` : ""}`
+      : (isRu() ? "Видеокарта не обнаружена" : "No GPU detected");
+  }
+  const hintRam = document.getElementById("hint-node-ram");
+  if (hintRam) {
+    hintRam.textContent = `${isRu() ? "Занято системой" : "System used"}: ${ram.used_gb} ${gb} · ${isRu() ? "Свободно" : "Free"}: ${ram.free_gb} ${gb}`;
+  }
+  const hintCpu = document.getElementById("hint-node-cpu");
+  if (hintCpu) {
+    hintCpu.textContent = `${cpu.name || "CPU"} · ${isRu() ? "активно потоков PyTorch" : "active PyTorch threads"}: ${cpu.torch_threads || 1}`;
+  }
+}
+
+async function refreshHardware(force = false, forceSliders = false) {
+  try {
+    const r = await fetch(`/api/system/hardware${force ? "?refresh=true" : ""}`);
+    if (!r.ok) return null;
+    const hw = await r.json();
+    lastHardware = hw;
+    syncHardwareUI(hw, forceSliders);
+    return hw;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function saveHardwareResourceLimits(payload) {
+  const resp = await fetch("/api/system/resources", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) throw new Error(await resp.text());
+  const data = await resp.json();
+  hwUserDirty = false;
+  lastHardware = { ...data.hardware, limits: data.limits };
+  syncHardwareUI(lastHardware, true);
+  return data;
+}
+
+document.getElementById("rng-node-vram")?.addEventListener("input", (e) => {
+  hwUserDirty = true;
+  const max = e.target.max || "0";
+  document.getElementById("lbl-node-vram").textContent = `${e.target.value} / ${max} ${t("gb_unit")}`;
+});
+document.getElementById("rng-node-ram")?.addEventListener("input", (e) => {
+  hwUserDirty = true;
+  const max = e.target.max || "8";
+  document.getElementById("lbl-node-ram").textContent = `${e.target.value} / ${max} ${t("gb_unit")}`;
+});
+document.getElementById("rng-node-cpu")?.addEventListener("input", (e) => {
+  hwUserDirty = true;
+  const max = e.target.max || "4";
+  document.getElementById("lbl-node-cpu").textContent = `${e.target.value} / ${max}`;
+});
+document.getElementById("rng-power")?.addEventListener("input", (e) => {
+  hwUserDirty = true;
   document.getElementById("lbl-power").textContent = `${e.target.value}%`;
 });
 
+document.getElementById("btn-hw-refresh-node")?.addEventListener("click", () => refreshHardware(true, false));
+document.getElementById("btn-hw-refresh-set")?.addEventListener("click", () => refreshHardware(true, false));
+
+document.getElementById("sb-hw-mini")?.addEventListener("click", async () => {
+  await refreshHardware(true, true);
+  populateSettingsModal();
+  openModal("modal-settings");
+  document.querySelector('[data-settings-sec="resources"]')?.click();
+});
+
+// Token presets & live input sync in chat drawer
+document.querySelectorAll("[data-tok-preset]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const val = parseInt(btn.dataset.tokPreset, 10) || 2048;
+    const numTok = document.getElementById("num-tokens");
+    if (numTok) numTok.value = val;
+    appSettings.maxTokens = val;
+    saveSettings();
+    syncTokenPresetButtons(val);
+  });
+});
+
+document.getElementById("num-tokens")?.addEventListener("change", (e) => {
+  const val = Math.max(64, Math.min(8192, parseInt(e.target.value, 10) || 2048));
+  e.target.value = val;
+  appSettings.maxTokens = val;
+  saveSettings();
+  syncTokenPresetButtons(val);
+});
+
 document.getElementById("btn-apply-limits").addEventListener("click", async () => {
-  if (!lastStatus) return;
-  const power = parseInt(document.getElementById("rng-power").value, 10);
-  for (const s of lastStatus.seeds || []) {
-    await fetch("/api/seed/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: s.url, power_limit_pct: power }),
+  const vram = parseFloat(document.getElementById("rng-node-vram")?.value || "0");
+  const ram = parseFloat(document.getElementById("rng-node-ram")?.value || "8");
+  const cpu = parseInt(document.getElementById("rng-node-cpu")?.value || "4", 10);
+  const power = parseInt(document.getElementById("rng-power")?.value || "50", 10);
+  try {
+    await saveHardwareResourceLimits({
+      vram_limit_gb: vram,
+      ram_limit_gb: ram,
+      cpu_threads: cpu,
+      power_limit_pct: power,
     });
+    for (const s of lastStatus?.seeds || []) {
+      await fetch("/api/seed/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: s.url, power_limit_pct: power }),
+      });
+    }
+    showToast(
+      isRu()
+        ? `Применено: VRAM ${vram} ГБ · RAM ${ram} ГБ · CPU ${cpu} пот.`
+        : `Applied: VRAM ${vram} GB · RAM ${ram} GB · CPU ${cpu}T`
+    );
+    refreshStatus();
+  } catch (err) {
+    showToast(err.message || String(err));
   }
-  showToast(isRu() ? `Лимит нагрузки ${power}% применён` : `Power limit ${power}% applied`);
-  refreshStatus();
 });
 
 async function refreshCacheStats() {
@@ -2772,7 +3441,8 @@ document.getElementById("btn-confirm-leave-node").addEventListener("click", asyn
 // SETTINGS MODAL & PERMISSIONS POPOVER
 // ============================================================
 
-document.getElementById("btn-open-settings").addEventListener("click", () => {
+document.getElementById("btn-open-settings").addEventListener("click", async () => {
+  await refreshHardware(true, true);
   populateSettingsModal();
   refreshCacheStats();
   openModal("modal-settings");
@@ -2783,11 +3453,22 @@ document.querySelectorAll(".settings-nav-btn").forEach((btn) => {
     const sec = btn.dataset.settingsSec;
     document.querySelectorAll(".settings-nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll(".settings-section").forEach((s) => s.classList.toggle("active", s.id === `set-sec-${sec}`));
+    if (sec === "resources") refreshHardware(true, false);
   });
 });
 
-document.getElementById("set-vram").addEventListener("input", (e) => {
+document.getElementById("set-vram")?.addEventListener("input", (e) => {
+  hwUserDirty = true;
   document.getElementById("set-vram-val").textContent = `${e.target.value} ${t("gb_unit")}`;
+});
+document.getElementById("set-ram")?.addEventListener("input", (e) => {
+  hwUserDirty = true;
+  document.getElementById("set-ram-val").textContent = `${e.target.value} ${t("gb_unit")}`;
+});
+document.getElementById("set-cpu")?.addEventListener("input", (e) => {
+  hwUserDirty = true;
+  const max = e.target.max || "";
+  document.getElementById("set-cpu-val").textContent = max ? `${e.target.value}/${max}` : `${e.target.value}`;
 });
 
 document.getElementById("btn-probe-p2p").addEventListener("click", async () => {
@@ -2831,24 +3512,38 @@ document.getElementById("btn-lang-quick").addEventListener("click", () => {
   showToast(appSettings.lang === "ru" ? "Язык: Русский" : "Language: English");
 });
 
-document.getElementById("btn-save-settings").addEventListener("click", () => {
+document.getElementById("btn-save-settings").addEventListener("click", async () => {
+  const vramGb = parseFloat(document.getElementById("set-vram")?.value || "0");
+  const ramGb = parseFloat(document.getElementById("set-ram")?.value || "8");
+  const cpuThreads = parseInt(document.getElementById("set-cpu")?.value || "4", 10);
+  const device = document.getElementById("set-device").value;
   appSettings = {
     ...appSettings,
     lang: document.getElementById("set-lang").value || "en",
     nickname: document.getElementById("set-nickname").value.trim() || "@you",
-    device: document.getElementById("set-device").value,
-    vramGb: parseInt(document.getElementById("set-vram").value, 10) || 4,
+    device,
+    vramGb,
+    ramGb,
+    cpuThreads,
     autoSlice: document.getElementById("set-auto-slice").checked,
     rotateChain: document.getElementById("set-rotate-chain").checked,
     defaultTee: document.getElementById("set-default-tee").checked,
     dtype: document.getElementById("set-dtype").value,
     temp: parseFloat(document.getElementById("set-temp").value) || 0.7,
     rep: parseFloat(document.getElementById("set-rep").value) || 1.15,
-    maxTokens: parseInt(document.getElementById("set-max-tokens").value, 10) || 256,
+    maxTokens: parseInt(document.getElementById("set-max-tokens").value, 10) || 2048,
     dht: document.getElementById("set-dht").checked,
     askDeleteWeights: !!document.getElementById("set-ask-delete-weights")?.checked,
   };
   saveSettings();
+  try {
+    await saveHardwareResourceLimits({
+      device,
+      vram_limit_gb: vramGb,
+      ram_limit_gb: ramGb,
+      cpu_threads: cpuThreads,
+    });
+  } catch (_) {}
   applySettingsToUI();
   applyLanguage();
   closeModal("modal-settings");
@@ -2929,5 +3624,7 @@ renderProjectsAndThreads();
 loadActiveThreadToChat();
 refreshInstalledSkills();
 refreshModelCatalog();
+refreshHardware(true, true);
 refreshStatus();
 setInterval(refreshStatus, 2500);
+setInterval(() => refreshHardware(false, false), 4000);

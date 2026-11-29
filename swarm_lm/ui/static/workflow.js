@@ -60,7 +60,7 @@
         { name: "conditioning", label: "SYSTEM / SKILL" },
       ],
       outputs: [{ name: "text", label: "RESPONSE" }],
-      defaults: { max_tokens: 256, temperature: 0.7, repetition_penalty: 1.15, dtype: "float16" },
+      defaults: { max_tokens: 1024, temperature: 0.7, repetition_penalty: 1.15, dtype: "float16" },
     },
     output_preview: {
       group: "LLM & Dev",
@@ -126,7 +126,7 @@
     llm_basic: {
       nodes: [
         { id: "n1", type: "prompt", x: 60, y: 110, data: { text: "Write a clean Python dataclass for a P2P peer record." } },
-        { id: "n2", type: "llm_sampler", x: 390, y: 95, data: { max_tokens: 256, temperature: 0.7, repetition_penalty: 1.15, dtype: "float16" } },
+        { id: "n2", type: "llm_sampler", x: 390, y: 95, data: { max_tokens: 1024, temperature: 0.7, repetition_penalty: 1.15, dtype: "float16" } },
         { id: "n3", type: "output_preview", x: 730, y: 110, data: {} },
       ],
       edges: [
@@ -139,7 +139,7 @@
         { id: "c1", type: "workspace_file", x: 40, y: 60, data: { rel_path: "README.md" } },
         { id: "c2", type: "prompt", x: 40, y: 240, data: { text: "Summarize key architecture points in 5 bullets:" } },
         { id: "c3", type: "text_combine", x: 355, y: 110, data: { template: "{{b}}\n\nFile content:\n{{a}}" } },
-        { id: "c4", type: "llm_sampler", x: 670, y: 95, data: { max_tokens: 300, temperature: 0.4, repetition_penalty: 1.12, dtype: "float16" } },
+        { id: "c4", type: "llm_sampler", x: 670, y: 95, data: { max_tokens: 1024, temperature: 0.4, repetition_penalty: 1.12, dtype: "float16" } },
         { id: "c5", type: "output_preview", x: 990, y: 110, data: {} },
       ],
       edges: [

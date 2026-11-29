@@ -120,6 +120,9 @@
             <span id="sb-node" class="truncate">Node ready</span>
           </div>
           <div id="sb-quota" class="side-quota-line mono">Quota: 0 cr</div>
+          <button type="button" id="sb-hw-mini" class="sb-hw-mini mono" title="Hardware monitor & VRAM/RAM/CPU limits">
+            <span id="sb-hw-text" class="truncate">Detecting hardware...</span>
+          </button>
           <div class="side-footer-actions">
             <button id="btn-open-settings" class="btn secondary xs" style="flex:1;">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
@@ -256,7 +259,13 @@
                     <option value="int8">INT8</option>
                   </select>
                 </label>
-                <label class="field-inline"><span data-i18n="tokens_label">Tokens</span> <input type="number" id="num-tokens" value="256" min="16" max="2048" /></label>
+                <label class="field-inline"><span data-i18n="tokens_label">Tokens</span> <input type="number" id="num-tokens" value="2048" min="64" max="8192" step="64" /></label>
+                <div class="token-presets" title="Quick max response tokens">
+                  <button type="button" class="tok-preset-btn" data-tok-preset="512">512</button>
+                  <button type="button" class="tok-preset-btn" data-tok-preset="1024">1K</button>
+                  <button type="button" class="tok-preset-btn active" data-tok-preset="2048">2K</button>
+                  <button type="button" class="tok-preset-btn" data-tok-preset="4096">4K</button>
+                </div>
                 <label class="field-inline">Temp <input type="number" id="num-temp" value="0.7" min="0" max="2" step="0.1" /></label>
                 <label class="field-inline">Rep.Pen <input type="number" id="num-rep" value="1.15" min="1.0" max="2.0" step="0.05" /></label>
               </div>
@@ -338,11 +347,19 @@
                 <div class="ws-editor-bar">
                   <span id="ws-editor-filename" class="mono truncate">file</span>
                   <div class="ws-editor-actions">
+                    <div class="ws-mode-tabs">
+                      <button type="button" id="btn-ws-mode-preview" class="ws-mode-btn active" data-i18n="preview_label">Preview</button>
+                      <button type="button" id="btn-ws-mode-edit" class="ws-mode-btn" data-i18n="edit_label">Edit</button>
+                    </div>
+                    <button type="button" id="btn-ws-expand-preview" class="sub-ghost-icon" title="Full preview">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    </button>
                     <button type="button" id="btn-ws-attach-file" class="btn secondary xs" data-i18n="ws_attach">+ Context</button>
                     <button type="button" id="btn-ws-save-file" class="btn primary xs" data-i18n="save">Save</button>
                   </div>
                 </div>
-                <textarea id="ws-editor-textarea" class="ws-editor-textarea mono" spellcheck="false"></textarea>
+                <div id="ws-preview-pane" class="ws-preview-pane"></div>
+                <textarea id="ws-editor-textarea" class="ws-editor-textarea mono hidden" spellcheck="false"></textarea>
               </div>
             </aside>
           </div>
@@ -496,15 +513,57 @@
             </div>
 
             <div class="card">
-              <h3 data-i18n="resource_limits">Resource Limits</h3>
-              <div class="slider-group">
-                <div class="slider-label">
-                  <span data-i18n="power_limit_label">GPU / CPU Power Limit</span>
-                  <strong id="lbl-power" class="mono">25%</strong>
+              <div class="hw-card-head">
+                <div>
+                  <h3 style="margin:0;" data-i18n="hw_res_title">Hardware &amp; Resource Allocation</h3>
+                  <p class="subtitle" data-i18n="hw_res_sub">Detected GPU, CPU, and RAM with live usage and configurable limits.</p>
                 </div>
-                <input type="range" id="rng-power" min="5" max="100" step="5" value="25" />
+                <button type="button" id="btn-hw-refresh-node" class="btn ghost xs" data-i18n="refresh">Refresh</button>
               </div>
-              <button id="btn-apply-limits" class="btn primary" data-i18n="apply">Apply</button>
+
+              <div id="node-hw-cards" class="hw-grid"></div>
+
+              <div class="hw-sliders-grid">
+                <div class="slider-group">
+                  <div class="slider-label">
+                    <span data-i18n="vram_alloc_label">VRAM Allocation</span>
+                    <strong id="lbl-node-vram" class="mono">0 GB</strong>
+                  </div>
+                  <input type="range" id="rng-node-vram" min="0" max="24" step="0.5" value="0" />
+                  <div id="hint-node-vram" class="hw-slider-hint mono"></div>
+                </div>
+
+                <div class="slider-group">
+                  <div class="slider-label">
+                    <span data-i18n="ram_alloc_label">RAM Allocation</span>
+                    <strong id="lbl-node-ram" class="mono">8 GB</strong>
+                  </div>
+                  <input type="range" id="rng-node-ram" min="1" max="64" step="0.5" value="8" />
+                  <div id="hint-node-ram" class="hw-slider-hint mono"></div>
+                </div>
+
+                <div class="slider-group">
+                  <div class="slider-label">
+                    <span data-i18n="cpu_alloc_label">CPU Threads</span>
+                    <strong id="lbl-node-cpu" class="mono">4</strong>
+                  </div>
+                  <input type="range" id="rng-node-cpu" min="1" max="16" step="1" value="4" />
+                  <div id="hint-node-cpu" class="hw-slider-hint mono"></div>
+                </div>
+
+                <div class="slider-group">
+                  <div class="slider-label">
+                    <span data-i18n="power_limit_label">P2P Node Power Limit</span>
+                    <strong id="lbl-power" class="mono">50%</strong>
+                  </div>
+                  <input type="range" id="rng-power" min="5" max="100" step="5" value="50" />
+                  <div class="hw-slider-hint muted" data-i18n="power_limit_hint">Share of compute contributed to P2P peers</div>
+                </div>
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+                <button id="btn-apply-limits" class="btn primary" data-i18n="apply">Apply</button>
+              </div>
             </div>
 
             <div class="card table-card">
@@ -590,7 +649,11 @@
           </div>
 
           <div id="set-sec-resources" class="settings-section">
-            <h4 data-i18n="set_res_title">Resources &amp; Seeding</h4>
+            <div class="hw-card-head" style="margin-bottom:0;">
+              <h4 data-i18n="set_res_title">Hardware &amp; Resource Limits</h4>
+              <button type="button" id="btn-hw-refresh-set" class="btn ghost xs" data-i18n="refresh">Refresh</button>
+            </div>
+            <div id="set-hw-cards" class="hw-grid hw-grid-compact"></div>
             <label class="field">
               <span data-i18n="set_device_label">Compute device</span>
               <select id="set-device">
@@ -601,12 +664,32 @@
             </label>
             <div class="setting-row">
               <div>
-                <div class="setting-title" data-i18n="set_vram_title">Memory budget (VRAM / RAM)</div>
-                <div class="setting-desc" data-i18n="set_vram_desc">Maximum memory allocated for model layers</div>
+                <div class="setting-title" data-i18n="vram_alloc_label">VRAM Allocation</div>
+                <div id="set-vram-desc" class="setting-desc">Maximum GPU memory allocated for Strata</div>
               </div>
               <div class="inline-range">
-                <input type="range" id="set-vram" min="2" max="24" step="2" value="4" />
-                <span id="set-vram-val" class="mono">4 GB</span>
+                <input type="range" id="set-vram" min="0" max="24" step="0.5" value="0" />
+                <span id="set-vram-val" class="mono" style="min-width:56px;text-align:right;">0 GB</span>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title" data-i18n="ram_alloc_label">RAM Allocation</div>
+                <div id="set-ram-desc" class="setting-desc">Maximum system memory allocated for model layers</div>
+              </div>
+              <div class="inline-range">
+                <input type="range" id="set-ram" min="1" max="64" step="0.5" value="8" />
+                <span id="set-ram-val" class="mono" style="min-width:56px;text-align:right;">8 GB</span>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title" data-i18n="cpu_alloc_label">CPU Threads</div>
+                <div id="set-cpu-desc" class="setting-desc">Logical CPU threads dedicated to PyTorch inference</div>
+              </div>
+              <div class="inline-range">
+                <input type="range" id="set-cpu" min="1" max="16" step="1" value="4" />
+                <span id="set-cpu-val" class="mono" style="min-width:56px;text-align:right;">4</span>
               </div>
             </div>
             <div class="setting-row">
@@ -666,7 +749,7 @@
               </label>
               <label class="field">
                 <span data-i18n="set_max_tokens_label">Default max tokens</span>
-                <input type="number" id="set-max-tokens" value="256" min="16" max="2048" step="16" />
+                <input type="number" id="set-max-tokens" value="2048" min="64" max="8192" step="64" />
               </label>
             </div>
             <div class="setting-row">
@@ -934,8 +1017,34 @@
     </div>
   </div>
 
+  <!-- MODAL: Universal File Preview (Images, Markdown, HTML, JSON, CSV, PDF & Syntax-Highlighted Code) -->
+  <div id="modal-file-preview" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal modal-preview-xl">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+          <span id="fp-badge" class="badge accent">FILE</span>
+          <h3 id="fp-title" class="truncate">Preview</h3>
+          <span id="fp-meta" class="muted mono" style="font-size:11px;"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <div id="fp-mode-tabs" class="ws-mode-tabs hidden">
+            <button type="button" id="btn-fp-rendered" class="ws-mode-btn active" data-i18n="preview_label">Preview</button>
+            <button type="button" id="btn-fp-source" class="ws-mode-btn" data-i18n="source_label">Source</button>
+          </div>
+          <button type="button" id="btn-fp-copy" class="btn secondary xs" data-i18n="copy">Copy</button>
+          <button type="button" id="btn-fp-attach" class="btn primary xs" data-i18n="ws_attach">+ Context</button>
+          <button class="close-btn-lg" data-close-modal="modal-file-preview" title="Close">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="fp-body" class="fp-body"></div>
+    </div>
+  </div>
+
   <div id="ctx-menu" class="ctx-menu hidden"></div>
   <div id="toast" class="toast hidden"></div>
+  <script src="/static/formatter.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/workflow.js"></script>
 </body>

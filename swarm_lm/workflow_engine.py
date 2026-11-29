@@ -209,7 +209,7 @@ async def execute_workflow_stream(
                     messages.append({"role": "system", "content": sys_text})
                 messages.append({"role": "user", "content": prompt_text})
 
-                max_tokens = int(data.get("max_tokens", 256))
+                max_tokens = int(data.get("max_tokens", 1024))
                 temperature = float(data.get("temperature", 0.7))
                 top_p = float(data.get("top_p", 0.9))
                 rep_pen = float(data.get("repetition_penalty", 1.15))

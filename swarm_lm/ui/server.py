@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -12,6 +13,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from urllib.parse import quote
 
 import httpx
 import torch
@@ -21,6 +23,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from swarm_lm.client import SwarmClient
+from swarm_lm.hardware import (
+    apply_resource_limits,
+    get_hardware_snapshot,
+    load_resource_limits,
+    save_resource_limits,
+)
 from swarm_lm.model_slice import (
     EdgeModelInterface,
     HFEdgeModel,
@@ -266,7 +274,7 @@ class ChatRequest(BaseModel):
     prompt: str | None = None
     messages: list[ChatMessage] | None = None
     system_prompt: str | None = None
-    max_new_tokens: int = 256
+    max_new_tokens: int = 2048
     require_tee: bool = False
     spot_check_rate: float = 0.25
     temperature: float = 0.7
@@ -278,11 +286,19 @@ class ChatRequest(BaseModel):
 class OpenAIChatRequest(BaseModel):
     model: str = "strata"
     messages: list[ChatMessage]
-    max_tokens: int = 256
+    max_tokens: int = 2048
     temperature: float = 0.7
     top_p: float = 0.9
     repetition_penalty: float = 1.15
     stream: bool = False
+
+
+class ResourceLimitsRequest(BaseModel):
+    device: str | None = None
+    vram_limit_gb: float | None = None
+    ram_limit_gb: float | None = None
+    cpu_threads: int | None = None
+    power_limit_pct: int | None = None
 
 
 class SeedConfigRequest(BaseModel):
@@ -736,7 +752,7 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.5"
+        data["version"] = "1.0.6"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
@@ -1150,19 +1166,156 @@ def create_ui_app(
             raise HTTPException(status_code=404, detail="Workspace directory not found")
         return {"root": str(root), "entries": _scan_workspace_tree(root)}
 
+    # Apply saved (or auto-computed) hardware resource limits at startup
+    try:
+        apply_resource_limits(load_resource_limits())
+    except Exception:
+        pass
+
+    @app.get("/api/system/hardware")
+    async def api_system_hardware(refresh: bool = Query(default=False)) -> dict[str, Any]:
+        return get_hardware_snapshot(include_limits=True, force_refresh=refresh)
+
+    @app.post("/api/system/resources")
+    async def api_system_resources(req: ResourceLimitsRequest) -> dict[str, Any]:
+        return save_resource_limits(req.model_dump(exclude_none=True))
+
+    _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".bmp", ".avif"}
+    _EXT_LANG_MAP = {
+        ".py": "python",
+        ".js": "javascript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
+        ".ts": "typescript",
+        ".tsx": "typescript",
+        ".jsx": "javascript",
+        ".html": "html",
+        ".htm": "html",
+        ".css": "css",
+        ".scss": "css",
+        ".json": "json",
+        ".md": "markdown",
+        ".mdx": "markdown",
+        ".cs": "csharp",
+        ".c": "c",
+        ".h": "c",
+        ".cpp": "cpp",
+        ".hpp": "cpp",
+        ".rs": "rust",
+        ".go": "go",
+        ".java": "java",
+        ".sh": "bash",
+        ".bash": "bash",
+        ".ps1": "powershell",
+        ".yml": "yaml",
+        ".yaml": "yaml",
+        ".toml": "toml",
+        ".sql": "sql",
+        ".xml": "xml",
+        ".csv": "csv",
+        ".tsv": "csv",
+        ".txt": "text",
+        ".ini": "ini",
+        ".env": "bash",
+        ".iss": "ini",
+    }
+
+    def _classify_workspace_file(target: Path) -> tuple[str, str, str]:
+        ext = target.suffix.lower()
+        mime, _ = mimetypes.guess_type(str(target))
+        if ext in _IMAGE_EXTS:
+            return "image", ext.lstrip("."), mime or "image/png"
+        if ext == ".pdf":
+            return "pdf", "pdf", "application/pdf"
+        if ext in (".md", ".mdx"):
+            return "markdown", "markdown", "text/markdown"
+        if ext in (".html", ".htm"):
+            return "html", "html", "text/html"
+        if ext == ".json":
+            return "json", "json", "application/json"
+        if ext in (".csv", ".tsv"):
+            return "csv", "csv", "text/csv"
+        if ext in _EXT_LANG_MAP:
+            return "code", _EXT_LANG_MAP[ext], mime or "text/plain"
+        return "text", "text", mime or "application/octet-stream"
+
+    @app.get("/api/workspace/raw")
+    async def api_workspace_raw(root: str = Query(...), rel: str = Query(...)) -> FileResponse:
+        target = _safe_resolve_under(Path(root), rel)
+        if not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        size = target.stat().st_size
+        if size > 25 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File exceeds 25 MB raw preview limit")
+        mime, _ = mimetypes.guess_type(str(target))
+        return FileResponse(target, media_type=mime or "application/octet-stream")
+
     @app.get("/api/workspace/file")
     async def api_workspace_file(root: str = Query(...), rel: str = Query(...)) -> dict[str, Any]:
         target = _safe_resolve_under(Path(root), rel)
         if not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="File not found")
         size = target.stat().st_size
-        if size > 512 * 1024:
-            raise HTTPException(status_code=413, detail="File exceeds 512 KB preview limit")
+        kind, lang, mime = _classify_workspace_file(target)
+        raw_url = f"/api/workspace/raw?root={quote(str(root), safe='')}&rel={quote(rel, safe='')}"
+
+        if kind in ("image", "pdf"):
+            if size > 25 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Media file exceeds 25 MB preview limit")
+            text_content = ""
+            editable = False
+            if target.suffix.lower() == ".svg" and size <= 512 * 1024:
+                text_content = target.read_text(encoding="utf-8", errors="replace")
+                editable = True
+            return {
+                "rel": rel,
+                "name": target.name,
+                "size": size,
+                "kind": kind,
+                "lang": lang,
+                "mime": mime,
+                "raw_url": raw_url,
+                "editable": editable,
+                "content": text_content,
+                "lines": text_content.count("\n") + 1 if text_content else 0,
+            }
+
+        if size > 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File exceeds 1 MB text preview limit")
+
         try:
-            content = target.read_text(encoding="utf-8", errors="replace")
+            raw_bytes = target.read_bytes()
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {"rel": rel, "name": target.name, "size": size, "content": content}
+
+        # Detect binary blobs (null bytes in non-text files)
+        if b"\x00" in raw_bytes[:4096]:
+            return {
+                "rel": rel,
+                "name": target.name,
+                "size": size,
+                "kind": "binary",
+                "lang": "binary",
+                "mime": mime,
+                "raw_url": raw_url,
+                "editable": False,
+                "content": "",
+                "lines": 0,
+            }
+
+        content = raw_bytes.decode("utf-8", errors="replace")
+        return {
+            "rel": rel,
+            "name": target.name,
+            "size": size,
+            "kind": kind,
+            "lang": lang,
+            "mime": mime,
+            "raw_url": raw_url,
+            "editable": True,
+            "content": content,
+            "lines": content.count("\n") + 1 if content else 0,
+        }
 
     @app.post("/api/workspace/save_file")
     async def api_workspace_save_file(req: WorkspaceSaveFileRequest) -> dict[str, Any]:

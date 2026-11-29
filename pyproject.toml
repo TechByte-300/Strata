@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strata"
-version = "1.0.5"
+version = "1.0.6"
 description = "Strata — Decentralized P2P distributed LLM inference with onion routing, zero-server DHT+STUN discovery, uptime quotas, and fault-tolerant KV-cache"
 requires-python = ">=3.12,<3.14"
 dependencies = [

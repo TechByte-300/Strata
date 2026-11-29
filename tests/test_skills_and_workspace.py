@@ -324,3 +324,67 @@ async def test_model_search_and_comfyui_workflow_execution(tmp_path: Path):
         await http_client.aclose()
 
 
+@pytest.mark.asyncio
+async def test_hardware_detection_resource_limits_file_preview_and_token_defaults(tmp_path: Path):
+    """Verify real hardware detection, persistent VRAM/RAM/CPU limits, file preview APIs, and 2048 default tokens."""
+    from swarm_lm.hardware import get_hardware_snapshot, save_resource_limits
+    from swarm_lm.ui.server import ChatRequest, OpenAIChatRequest
+
+    # 1. Default max tokens raised from tiny 256 -> 2048
+    assert ChatRequest().max_new_tokens == 2048
+    assert OpenAIChatRequest(messages=[{"role": "user", "content": "hi"}]).max_tokens == 2048
+
+    # 2. Hardware snapshot detects real CPU, RAM, and limits
+    cfg_file = tmp_path / "resources.json"
+    hw = get_hardware_snapshot(include_limits=True, config_path=cfg_file)
+    assert hw["cpu"]["logical_cores"] >= 1
+    assert hw["cpu"]["name"]
+    assert hw["ram"]["total_gb"] > 0
+    assert hw["limits"]["cpu_threads"] >= 1
+    assert hw["limits"]["ram_limit_gb"] >= 0.5
+
+    saved = save_resource_limits({"cpu_threads": 2, "ram_limit_gb": 4.0, "power_limit_pct": 60}, config_path=cfg_file)
+    assert saved["limits"]["cpu_threads"] == min(2, hw["cpu"]["logical_cores"])
+    assert saved["limits"]["power_limit_pct"] == 60
+    assert cfg_file.exists()
+
+    # 3. API endpoints for hardware + workspace file/raw preview (image, markdown, code, binary)
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    (ws_dir / "README.md").write_text("# Hello\n\n- item 1\n", encoding="utf-8")
+    (ws_dir / "logo.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>', encoding="utf-8")
+    (ws_dir / "blob.bin").write_bytes(b"\x00\x01\x02\x03binary")
+
+    ui_app = create_ui_app(
+        tracker_url="http://127.0.0.1:59999",
+        mode="real",
+        hf_model="",
+        cache_dir=tmp_path / "cache",
+        defer_model_load=True,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=ui_app), base_url="http://ui.local"
+    ) as ui_client:
+        hw_resp = await ui_client.get("/api/system/hardware")
+        assert hw_resp.status_code == 200
+        hw_json = hw_resp.json()
+        assert "cpu" in hw_json and "ram" in hw_json and "gpus" in hw_json and "limits" in hw_json
+
+        md_resp = (await ui_client.get("/api/workspace/file", params={"root": str(ws_dir), "rel": "README.md"})).json()
+        assert md_resp["kind"] == "markdown"
+        assert md_resp["editable"] is True
+        assert "# Hello" in md_resp["content"]
+
+        svg_resp = (await ui_client.get("/api/workspace/file", params={"root": str(ws_dir), "rel": "logo.svg"})).json()
+        assert svg_resp["kind"] == "image"
+        assert svg_resp["raw_url"].startswith("/api/workspace/raw?")
+
+        raw_resp = await ui_client.get(svg_resp["raw_url"])
+        assert raw_resp.status_code == 200
+        assert b"<svg" in raw_resp.content
+
+        bin_resp = (await ui_client.get("/api/workspace/file", params={"root": str(ws_dir), "rel": "blob.bin"})).json()
+        assert bin_resp["kind"] == "binary"
+        assert bin_resp["editable"] is False
+
+
