@@ -33,7 +33,7 @@
         <div class="sb-net-card">
           <div class="sb-net-top">
             <span id="sb-net-name" class="sb-net-name">Main Swarm</span>
-            <span id="mode-badge" class="badge">v1.0.16</span>
+            <span id="mode-badge" class="badge">v1.1.0</span>
           </div>
           <button id="btn-copy-invite" class="btn secondary xs" style="width:100%;margin-top:8px;" data-i18n="invite">Invite</button>
         </div>
@@ -274,8 +274,15 @@
               <div class="control-row">
                 <label class="chk"><input type="checkbox" id="chk-tee" /> <span data-i18n="tee_only">TEE only</span></label>
                 <label class="chk"><input type="checkbox" id="chk-spot" checked /> Spot-Check</label>
-                <label class="chk" title="Split activations into random additive shares across 2..N peers (zero knowledge per peer)"><input type="checkbox" id="chk-secret-sharing" checked /> <span data-i18n="secret_sharing">Secret Sharing (2..N)</span></label>
-                <label class="field-inline" title="Max random shares per layer (0 = all available peers)"><span data-i18n="max_shares_label">Max shares</span> <input type="number" id="num-max-shares" value="0" min="0" max="64" step="1" style="width:54px;" /></label>
+                <label class="field-inline" title="Fast Edge splits entry/exit layers (10x faster over internet); Full splits every layer">
+                  <span data-i18n="secret_sharing">Secret Sharing</span>
+                  <select id="sel-secret-sharing">
+                    <option value="edge" selected>Fast (Edge 2..N)</option>
+                    <option value="full">Full (All 2..N)</option>
+                    <option value="off">Off</option>
+                  </select>
+                </label>
+                <label class="field-inline" title="Max random shares per layer (0 = all diverse /24 peers)"><span data-i18n="max_shares_label">Max shares</span> <input type="number" id="num-max-shares" value="0" min="0" max="64" step="1" style="width:54px;" /></label>
                 <label class="field-inline">Dtype
                   <select id="sel-dtype">
                     <option value="float16" selected>FP16</option>
@@ -693,7 +700,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px;">
                 <div>
                   <strong id="upd-box-title">App Updates (GitHub Releases)</strong>
-                  <span id="upd-current-ver" class="mono" style="margin-left:8px;color:var(--accent);">v1.0.16</span>
+                  <span id="upd-current-ver" class="mono" style="margin-left:8px;color:var(--accent);">v1.1.0</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
                   <button type="button" id="btn-check-update" class="btn secondary xs">Check for updates</button>

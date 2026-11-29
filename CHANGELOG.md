@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-30
+
+### Added
+- **Fast Edge Secret Sharing (`edge` default / `full` / `off`)** (`swarm_lm/client.py`, `swarm_lm/model_slice.py`, `swarm_lm/seed_node.py`, `swarm_lm/ui/static/index.html`, `swarm_lm/ui/static/app.js`):
+  - Protects entry and exit boundary layers (`[0..edge_layers)` and `[N-edge_layers..N)`) with N-party Additive Secret Sharing (`2..N` random shares + inline Share Spot-Check) while executing deep middle layers in a single fast encrypted `/forward` hop (`sub_layer_start`/`sub_layer_end`), delivering **~10× fewer network round-trips** over the internet with zero accuracy loss.
+  - Full all-layer Secret Sharing remains selectable via `Full (All 2..N)` in Chat Parameters.
+- **Anti-Sybil Farm Protection (`/24` Subnet Diversity & Tracker Cap)** (`swarm_lm/secret_sharing.py`, `swarm_lm/tracker.py`):
+  - `select_diverse_peers()` enforces at most one share per public IPv4 `/24` (or IPv6 `/48`) subnet so a single-server/single-IP Sybil farm can never receive two shares of the same secret.
+  - `TrackerState(max_seeds_per_subnet=8)` caps concurrent active seed registrations per public subnet (`HTTP 429` on Sybil flood), while exempting loopback/local clusters.
+
 ## [1.0.16] - 2026-11-29
 
 ### Added

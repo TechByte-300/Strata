@@ -534,6 +534,8 @@ class ChatRequest(BaseModel):
     repetition_penalty: float = 1.15
     tensor_dtype: str | None = None
     secret_sharing: bool = False
+    secret_sharing_mode: str = "edge"  # "edge" (fast boundary layers), "full" (all layers), "off"
+    edge_layers: int = 2
     min_shares: int = 2
     max_shares: int | None = None
 
@@ -2328,6 +2330,8 @@ def create_ui_app(
                     repetition_penalty=req.repetition_penalty,
                     tensor_dtype=req.tensor_dtype,
                     secret_sharing=req.secret_sharing,
+                    secret_sharing_mode=req.secret_sharing_mode,
+                    edge_layers=max(1, min(8, int(req.edge_layers))),
                     min_shares=max(2, int(req.min_shares)),
                     max_shares=req.max_shares if (req.max_shares is None or req.max_shares >= 2) else None,
                 ):

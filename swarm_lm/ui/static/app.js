@@ -69,6 +69,7 @@ const DEFAULT_SETTINGS = {
   rotateChain: true,
   defaultTee: false,
   secretSharing: true,
+  secretSharingMode: "edge",
   maxShares: 0,
   dtype: "float16",
   temp: 0.7,
@@ -619,8 +620,8 @@ function applySettingsToUI() {
   if (hostInp) hostInp.value = appSettings.nickname;
   const chkTee = document.getElementById("chk-tee");
   if (chkTee) chkTee.checked = !!appSettings.defaultTee;
-  const chkSS = document.getElementById("chk-secret-sharing");
-  if (chkSS) chkSS.checked = appSettings.secretSharing !== false;
+  const selSS = document.getElementById("sel-secret-sharing");
+  if (selSS) selSS.value = appSettings.secretSharingMode || (appSettings.secretSharing === false ? "off" : "edge");
   const numMaxShares = document.getElementById("num-max-shares");
   if (numMaxShares) numMaxShares.value = Number(appSettings.maxShares || 0);
   const selDtype = document.getElementById("sel-dtype");
@@ -3462,7 +3463,9 @@ async function sendPrompt() {
     top_p: 0.9,
     repetition_penalty: Number.isFinite(parseFloat(document.getElementById("num-rep").value)) ? parseFloat(document.getElementById("num-rep").value) : 1.15,
     tensor_dtype: document.getElementById("sel-dtype").value,
-    secret_sharing: !!document.getElementById("chk-secret-sharing")?.checked,
+    secret_sharing: (document.getElementById("sel-secret-sharing")?.value || "edge") !== "off",
+    secret_sharing_mode: document.getElementById("sel-secret-sharing")?.value || "edge",
+    edge_layers: 2,
     min_shares: 2,
     max_shares: (() => {
       const v = parseInt(document.getElementById("num-max-shares")?.value || "0", 10);
@@ -3502,7 +3505,8 @@ async function sendPrompt() {
         if (ev.event === "chain_ready") {
           renderChain(ev.hops);
           const ss = ev.secret_sharing;
-          const ssTag = ss?.enabled && ss.active_segments > 0 ? ` · Secret Sharing (${ss.min_shares}..${ss.max_shares || "N"})` : "";
+          const ssModeLbl = ss?.mode === "full" ? "SS-Full" : "SS-Edge";
+          const ssTag = ss?.enabled && ss.active_segments > 0 ? ` · ${ssModeLbl} (${ss.min_shares}..${ss.max_shares || "N"})` : "";
           document.getElementById("chain-metrics").textContent =
             `${ev.tensor_dtype.toUpperCase()} · ~${ev.estimated_latency_ms} ${t("ms_unit")} · ${ev.priority_tier}${ssTag}`;
         } else if (ev.event === "token") {
@@ -3932,7 +3936,7 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.0.16"}`;
+    const appVer = `v${data.version || "1.1.0"}`;
     document.getElementById("mode-badge").textContent = appVer;
     const brandChip = document.querySelector(".brand-chip");
     if (brandChip) brandChip.title = `Strata ${appVer}`;
@@ -4592,8 +4596,8 @@ function renderUpdateUI(u) {
   if (btnSettingsCheck) btnSettingsCheck.textContent = isRu() ? "Проверить обновления" : "Check for updates";
 
   const st = u.status || "idle";
-  const latest = u.latest_version || u.current_version || "1.0.16";
-  const cur = u.current_version || "1.0.16";
+  const latest = u.latest_version || u.current_version || "1.1.0";
+  const cur = u.current_version || "1.1.0";
 
   if (statusText) {
     if (st === "checking") {

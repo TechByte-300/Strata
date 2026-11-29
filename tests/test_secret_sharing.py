@@ -12,7 +12,9 @@ from swarm_lm.model_slice import TinyDemoTransformer, TinyEdgeModel, TinyLayerSl
 from swarm_lm.secret_sharing import (
     choose_random_share_count,
     reconstruct_shares,
+    select_diverse_peers,
     split_secret_shares,
+    subnet_key,
 )
 from swarm_lm.seed_node import SeedRuntime, create_seed_app
 from swarm_lm.tracker import TrackerState, create_tracker_app
@@ -181,3 +183,101 @@ async def test_secret_sharing_spot_check_catches_and_bans_malicious_peer():
         assert len(tracker_state.audit_log) >= 1
     finally:
         await http_client.aclose()
+
+
+def test_anti_sybil_subnet_diversity_blocks_same_subnet_farm():
+    """A Sybil farm of 10 nodes on the same /24 subnet can only contribute at most 1 share."""
+    class _FakePeer:
+        def __init__(self, node_id: str, url: str) -> None:
+            self.node_id = node_id
+            self.url = url
+
+    farm = [_FakePeer(f"farm-{i}", f"http://203.0.113.{10 + i}:5001") for i in range(10)]
+    honest = [
+        _FakePeer("honest-a", "http://198.51.100.5:5001"),
+        _FakePeer("honest-b", "http://192.0.2.8:5001"),
+    ]
+    # Pure farm -> only 1 distinct /24 subnet!
+    picked_farm_only = select_diverse_peers(farm, 5, strict_subnet_diversity=True)
+    assert len(picked_farm_only) == 1
+    assert subnet_key(picked_farm_only[0].url) == "v4:203.0.113.0/24"
+
+    # Farm + 2 honest peers -> at most 3 distinct /24 subnets, never 2 from farm!
+    picked = select_diverse_peers(farm + honest, 5, strict_subnet_diversity=True)
+    assert len(picked) == 3
+    subnets = [subnet_key(p.url) for p in picked]
+    assert len(set(subnets)) == 3
+
+
+@pytest.mark.asyncio
+async def test_fast_edge_secret_sharing_exact_equivalence_and_fast_middle_hops():
+    """Fast Edge mode runs Secret Sharing on boundary layers [0..1) and [5..6) and 1 fast hop for middle layers [1..5)."""
+    _tracker, _runtimes, swarm_client, http_client = await _build_replicated_swarm(replicas_per_segment=3)
+    try:
+        prompt = "Fast edge privacy"
+        base = TinyDemoTransformer(seed=42)
+        toks = swarm_client.edge_model.encode(prompt)
+        gt_tokens: list[int] = []
+        cur_toks = list(toks)
+        for _ in range(4):
+            logits = base.full_forward(torch.tensor([cur_toks], dtype=torch.long))[0, -1]
+            nxt = int(torch.argmax(logits).item())
+            gt_tokens.append(nxt)
+            cur_toks.append(nxt)
+
+        edge_tokens: list[int] = []
+        fast_hops_seen: list[int] = []
+        ready_ev = None
+        async for ev in swarm_client.generate_stream(
+            prompt=prompt,
+            max_new_tokens=4,
+            temperature=0.0,
+            repetition_penalty=1.0,
+            spot_check_rate=0.0,
+            secret_sharing=True,
+            secret_sharing_mode="edge",
+            edge_layers=1,
+            min_shares=2,
+            max_shares=3,
+        ):
+            if ev["event"] == "chain_ready":
+                ready_ev = ev
+            elif ev["event"] == "secret_shares_step":
+                fast_hops_seen.append(ev["fast_middle_hops"])
+            elif ev["event"] == "token":
+                edge_tokens.append(ev["token_id"])
+
+        assert ready_ev is not None
+        assert ready_ev["secret_sharing"]["mode"] == "edge"
+        assert edge_tokens == gt_tokens, f"Edge mode token mismatch: {edge_tokens} != {gt_tokens}"
+        assert any(fh > 0 for fh in fast_hops_seen), "Expected fast single-hop middle layers in edge mode"
+    finally:
+        await http_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tracker_anti_sybil_per_subnet_registration_cap():
+    """Tracker rejects excess registrations from the same public /24 subnet with HTTP 429."""
+    from swarm_lm.crypto import NodeKeyPair
+
+    tracker_state = TrackerState(max_seeds_per_subnet=2)
+    app = create_tracker_app(tracker_state)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tracker.local") as client:
+        for i in range(3):
+            kp = NodeKeyPair.generate()
+            r = await client.post(
+                "/register_seed",
+                json={
+                    "node_id": f"sybil-{i}",
+                    "url": f"http://203.0.113.{20 + i}:5001",
+                    "public_key_b64": kp.public_key_b64,
+                    "model_id": "aimodel:test",
+                    "layer_start": 0,
+                    "layer_end": 2,
+                },
+            )
+            if i < 2:
+                assert r.status_code == 200
+            else:
+                assert r.status_code == 429
+                assert "Anti-Sybil" in r.json()["detail"]

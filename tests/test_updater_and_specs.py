@@ -251,14 +251,14 @@ async def test_ui_update_check_endpoint_and_search_config_enrichment():
             return httpx.Response(
                 200,
                 json={
-                    "tag_name": "v1.0.99",
-                    "name": "Strata v1.0.99",
-                    "html_url": "https://github.com/TechByte-300/Strata/releases/tag/v1.0.99",
+                    "tag_name": "v9.9.9",
+                    "name": "Strata v9.9.9",
+                    "html_url": "https://github.com/TechByte-300/Strata/releases/tag/v9.9.9",
                     "assets": [
                         {
-                            "name": "StrataSetup-1.0.99.exe",
+                            "name": "StrataSetup-9.9.9.exe",
                             "size": 1024,
-                            "browser_download_url": "https://example.test/StrataSetup-1.0.99.exe",
+                            "browser_download_url": "https://example.test/StrataSetup-9.9.9.exe",
                         }
                     ],
                 },
@@ -297,7 +297,7 @@ async def test_ui_update_check_endpoint_and_search_config_enrichment():
             assert r_upd.status_code == 200
             upd = r_upd.json()
             assert upd["update_available"] is True
-            assert upd["latest_version"] == "1.0.99"
+            assert upd["latest_version"] == "9.9.9"
 
             r_search = await client.get("/api/models/search?q=MysteryChat")
             assert r_search.status_code == 200

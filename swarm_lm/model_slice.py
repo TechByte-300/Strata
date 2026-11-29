@@ -332,18 +332,24 @@ class TinyLayerSlice:
         session_id: str,
         start_pos: int,
         is_prefill: bool = False,
+        sub_layer_start: int | None = None,
+        sub_layer_end: int | None = None,
     ) -> torch.Tensor:
         if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192 or start_pos < 0 or start_pos > 32768:
             raise ValueError("Activation tensor dimensions or start_pos exceed allowed bounds")
+        lo = 0 if sub_layer_start is None else max(0, int(sub_layer_start) - self.layer_start)
+        hi = len(self.layers) if sub_layer_end is None else min(len(self.layers), int(sub_layer_end) - self.layer_start)
+        if lo >= hi:
+            return hidden.to(device=self.device, dtype=self.param_dtype)
         x = hidden.to(device=self.device, dtype=self.param_dtype)
         past_list = None if is_prefill else self._kv_cache.get(session_id)
-        if past_list is None:
+        if past_list is None or len(past_list) != len(self.layers):
             past_list = [None] * len(self.layers)
 
-        new_list: list[tuple[torch.Tensor, torch.Tensor] | None] = []
-        for idx, layer in enumerate(self.layers):
-            x, new_kv = layer(x, past_kv=past_list[idx])
-            new_list.append(new_kv)
+        new_list: list[tuple[torch.Tensor, torch.Tensor] | None] = list(past_list)
+        for idx in range(lo, hi):
+            x, new_kv = self.layers[idx](x, past_kv=past_list[idx])
+            new_list[idx] = new_kv
 
         self._kv_cache.set(session_id, new_list)
         return x
@@ -1220,11 +1226,17 @@ class HFLayerSlice:
         session_id: str,
         start_pos: int,
         is_prefill: bool = False,
+        sub_layer_start: int | None = None,
+        sub_layer_end: int | None = None,
     ) -> torch.Tensor:
         from transformers.cache_utils import DynamicCache
 
         if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192 or start_pos < 0 or start_pos > 32768:
             raise ValueError("Activation tensor dimensions or start_pos exceed allowed bounds")
+        lo = 0 if sub_layer_start is None else max(0, int(sub_layer_start) - self.layer_start)
+        hi = len(self.layers) if sub_layer_end is None else min(len(self.layers), int(sub_layer_end) - self.layer_start)
+        if lo >= hi:
+            return hidden.to(device=self.device, dtype=self.param_dtype)
         x = hidden.to(device=self.device, dtype=self.param_dtype)
         seq_len = x.size(1)
         cache = None if is_prefill else self._caches.get(session_id)
@@ -1245,7 +1257,7 @@ class HFLayerSlice:
             mask = torch.triu(mask, diagonal=start_pos + 1)
             causal_mask = mask.unsqueeze(0).unsqueeze(0)
 
-        for layer in self.layers:
+        for layer in self.layers[lo:hi]:
             params = inspect.signature(layer.forward).parameters
             kwargs: dict[str, object] = {
                 "position_ids": position_ids,

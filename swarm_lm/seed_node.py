@@ -76,7 +76,7 @@ class SeedBatchScheduler:
         self.layer_slice = layer_slice
         self.max_batch_size = max(1, int(max_batch_size))
         self.batch_window_ms = max(0.0, float(batch_window_ms))
-        self._pending: list[tuple[torch.Tensor, str, int, bool, asyncio.Future[torch.Tensor]]] = []
+        self._pending: list[tuple[torch.Tensor, str, int, bool, int | None, int | None, asyncio.Future[torch.Tensor]]] = []
         self._flush_task: asyncio.Task[None] | None = None
         self.batches_executed: int = 0
         self.batched_requests: int = 0
@@ -99,6 +99,8 @@ class SeedBatchScheduler:
         session_id: str,
         start_pos: int,
         is_prefill: bool,
+        sub_layer_start: int | None = None,
+        sub_layer_end: int | None = None,
     ) -> torch.Tensor:
         if self.max_batch_size <= 1 or self.batch_window_ms <= 0.0:
             self.batches_executed += 1
@@ -109,11 +111,13 @@ class SeedBatchScheduler:
                 session_id=session_id,
                 start_pos=start_pos,
                 is_prefill=is_prefill,
+                sub_layer_start=sub_layer_start,
+                sub_layer_end=sub_layer_end,
             )
 
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[torch.Tensor] = loop.create_future()
-        self._pending.append((hidden, session_id, start_pos, is_prefill, fut))
+        self._pending.append((hidden, session_id, start_pos, is_prefill, sub_layer_start, sub_layer_end, fut))
 
         if len(self._pending) >= self.max_batch_size:
             self._drain_now()
@@ -138,7 +142,7 @@ class SeedBatchScheduler:
             self.max_observed_batch = bsize
 
         with torch.no_grad():
-            for hidden, sid, start_pos, is_prefill, fut in batch:
+            for hidden, sid, start_pos, is_prefill, sub_lo, sub_hi, fut in batch:
                 if fut.cancelled():
                     continue
                 try:
@@ -147,6 +151,8 @@ class SeedBatchScheduler:
                         session_id=sid,
                         start_pos=start_pos,
                         is_prefill=is_prefill,
+                        sub_layer_start=sub_lo,
+                        sub_layer_end=sub_hi,
                     )
                     fut.set_result(out)
                 except Exception as exc:
@@ -496,6 +502,8 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             session_id=effective_sid,
             start_pos=req.start_pos,
             is_prefill=req.is_prefill,
+            sub_layer_start=req.sub_layer_start,
+            sub_layer_end=req.sub_layer_end,
         )
 
         if runtime.malicious:

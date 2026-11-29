@@ -225,11 +225,13 @@ class TrackerState:
         secret: str | None = None,
         admin_token: str | None = None,
         spot_check_quorum: int = 1,
+        max_seeds_per_subnet: int = 8,
     ) -> None:
         self.heartbeat_timeout_sec = heartbeat_timeout_sec
         self.secret = secret
         self.admin_token = admin_token
         self.spot_check_quorum = max(1, int(spot_check_quorum))
+        self.max_seeds_per_subnet = max(1, int(max_seeds_per_subnet))
         self.db = TrackerDB(db_path) if db_path else None
         self.manifests: dict[str, ModelManifest] = {}
         self.lobby_meta: dict[str, dict[str, Any]] = {}
@@ -516,6 +518,23 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
         )
         if is_banned:
             raise HTTPException(status_code=403, detail="Node is banned")
+
+        # Anti-Sybil subnet cap: limit concurrent active registrations from the same public /24 subnet
+        if existing is None:
+            from swarm_lm.secret_sharing import subnet_key
+
+            skey = subnet_key(clean_url)
+            if not skey.startswith(("loopback:", "local:")):
+                active_same_subnet = sum(
+                    1
+                    for nid, r in tracker.seeds.items()
+                    if nid != reg.node_id and tracker.is_alive(r, now) and subnet_key(r.url) == skey
+                )
+                if active_same_subnet >= tracker.max_seeds_per_subnet:
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Anti-Sybil limit reached: max {tracker.max_seeds_per_subnet} active nodes per subnet ({skey})",
+                    )
 
         # Ed25519 ownership check: prevent hijacking an existing node_id!
         bound_pub = (existing.sign_pub_b64 if existing else None) or (

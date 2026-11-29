@@ -115,6 +115,9 @@ class OnionForwardRequest(BaseModel):
     tensor_b64: str = ""
     tensor_shape: list[int] = Field(default_factory=list)
     tensor_dtype: str = "float16"
+    # Optional sub-slice range [sub_layer_start, sub_layer_end) for Fast Edge Secret Sharing middle layers
+    sub_layer_start: int | None = Field(default=None, ge=0, le=512)
+    sub_layer_end: int | None = Field(default=None, ge=1, le=512)
 
 
 class ForwardResponse(BaseModel):

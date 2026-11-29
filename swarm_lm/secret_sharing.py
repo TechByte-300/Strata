@@ -12,12 +12,93 @@ the same linear weight matrix `W`:
 
 from __future__ import annotations
 
+import ipaddress
 import secrets
-from typing import Sequence, TypeVar
+from typing import Callable, Sequence, TypeVar
+from urllib.parse import urlparse
 
 import torch
 
 T = TypeVar("T")
+
+
+def subnet_key(url: str) -> str:
+    """Derive an anti-Sybil subnet bucket for a peer URL.
+
+    - Public IPv4 addresses are grouped by `/24` prefix (e.g. `203.0.113.0/24`) so a Sybil farm
+      running multiple nodes on the same server or home ISP subnet cannot receive multiple shares.
+    - Public IPv6 addresses are grouped by `/48` prefix.
+    - Loopback (`127.0.0.1`, `::1`, `localhost`) and `.local` test hosts keep `host:port` so
+      local multi-seed clusters and unit tests remain distinct.
+    - Public domain names are grouped by lowercased registrable hostname.
+    """
+    parsed = urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").strip().lower()
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if not host:
+        return f"unknown:{url}"
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return f"local:{host}:{port}"
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback:
+            return f"loopback:{host}:{port}"
+        if ip.version == 4:
+            net = ipaddress.ip_network(f"{ip}/24", strict=False)
+            return f"v4:{net.network_address}/24"
+        net6 = ipaddress.ip_network(f"{ip}/48", strict=False)
+        return f"v6:{net6.network_address}/48"
+    except ValueError:
+        return f"host:{host}"
+
+
+def select_diverse_peers(
+    peers: Sequence[T],
+    count: int,
+    *,
+    url_getter: Callable[[T], str] = lambda p: str(getattr(p, "url", "")),
+    strict_subnet_diversity: bool = True,
+) -> list[T]:
+    """Select up to `count` distinct peers from distinct `/24` subnets using OS CSPRNG.
+
+    Anti-Sybil defense: picks at most ONE peer per public `/24` IPv4 (or `/48` IPv6) subnet so
+    a farm hosted on a single IP/subnet can never hold two shares of the same secret.
+    When `strict_subnet_diversity=True`, returns fewer than `count` peers if fewer distinct subnets exist.
+    """
+    n = max(0, int(count))
+    if n == 0 or not peers:
+        return []
+
+    # Group peers by subnet bucket and shuffle both buckets and within each bucket
+    buckets: dict[str, list[T]] = {}
+    for p in peers:
+        key = subnet_key(url_getter(p))
+        buckets.setdefault(key, []).append(p)
+
+    bucket_keys = list(buckets.keys())
+    for i in range(len(bucket_keys) - 1, 0, -1):
+        j = secrets.randbelow(i + 1)
+        bucket_keys[i], bucket_keys[j] = bucket_keys[j], bucket_keys[i]
+
+    chosen: list[T] = []
+    leftovers: list[T] = []
+    for bk in bucket_keys:
+        group = buckets[bk]
+        pick_idx = secrets.randbelow(len(group))
+        chosen.append(group[pick_idx])
+        for idx, item in enumerate(group):
+            if idx != pick_idx:
+                leftovers.append(item)
+        if len(chosen) >= n:
+            return chosen[:n]
+
+    if not strict_subnet_diversity and len(chosen) < n and leftovers:
+        for i in range(len(leftovers) - 1, 0, -1):
+            j = secrets.randbelow(i + 1)
+            leftovers[i], leftovers[j] = leftovers[j], leftovers[i]
+        chosen.extend(leftovers[: n - len(chosen)])
+
+    return chosen[:n]
 
 
 def choose_random_share_count(
