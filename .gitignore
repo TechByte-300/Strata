@@ -27,8 +27,19 @@ build/
 # Desktop Profile & Local Secrets
 .strata_desktop_profile/
 .swarmlm_desktop_profile/
+.strata/
 .env
 .env.*
+*.log
+*.part
+*.pem
+*.key
+
+# Internal AI Agent Configs & Skills (local only)
+.agents/
+.claude/
+.cursor/
+.gemini/
 
 # OS / IDE
 .DS_Store
