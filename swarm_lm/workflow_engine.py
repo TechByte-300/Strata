@@ -264,6 +264,14 @@ async def execute_workflow_stream(
                     raise ValueError("Specify an output relative file path.")
                 txt = str(_get_input(nid, "text", "") or "")
                 target = _safe_workspace_path(workspace_root, rel)
+                if target.suffix.lower() in {
+                    ".exe", ".dll", ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
+                    ".vbs", ".vbe", ".js", ".mjs", ".cjs", ".jse", ".wsf", ".wsh",
+                    ".lnk", ".py", ".pyw", ".pth", ".scr", ".msi", ".sh", ".reg", ".hta",
+                }:
+                    raise PermissionError(
+                        f"Workflow save_file cannot write executable or script files ({target.suffix.lower()})."
+                    )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(txt, encoding="utf-8")
                 out = {"text": txt, "path": str(target)}

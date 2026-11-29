@@ -657,6 +657,7 @@ class WorkspaceSaveFileRequest(BaseModel):
     root: str
     rel: str
     content: str
+    confirm_executable: bool = False
 
 
 class WorkspacePermissionsRequest(BaseModel):
@@ -678,11 +679,49 @@ _ALLOWED_AVATAR_MIMES = {
 }
 _MAX_AVATAR_BYTES = 2 * 1024 * 1024
 _MEM_CACHE_MAX = 256
+_APP_INSTALL_DIR = Path(__file__).resolve().parents[2]
 _BLOCKED_SYSTEM_PATH_MARKERS = (
     "\\windows\\system32",
     "\\windows\\syswow64",
-    "\\start menu\\programs\\startup",
+    "\\start menu\\programs",
+    "\\windowspowershell",
+    "\\documents\\powershell",
 )
+_BLOCKED_DOTFILES = {
+    ".bashrc",
+    ".profile",
+    ".bash_profile",
+    ".zshrc",
+    ".zprofile",
+    ".cshrc",
+    ".kshrc",
+}
+_EXECUTABLE_SCRIPT_EXTS = {
+    ".exe",
+    ".dll",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".psm1",
+    ".psd1",
+    ".vbs",
+    ".vbe",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".jse",
+    ".wsf",
+    ".wsh",
+    ".lnk",
+    ".py",
+    ".pyw",
+    ".pth",
+    ".scr",
+    ".msi",
+    ".sh",
+    ".reg",
+    ".hta",
+}
 
 
 def _is_safe_http_url(raw_url: str, *, require_https: bool = False, block_private: bool = False) -> str | None:
@@ -720,7 +759,12 @@ def _is_blocked_system_path(raw: str | Path) -> bool:
     s = str(raw or "").strip()
     if s.startswith("\\\\") or s.startswith("//"):
         return True
-    low = str(Path(s).expanduser().resolve()).lower().replace("/", "\\")
+    resolved = Path(s).expanduser().resolve()
+    if resolved == _APP_INSTALL_DIR or _APP_INSTALL_DIR in resolved.parents:
+        return True
+    if resolved.name.lower() in _BLOCKED_DOTFILES:
+        return True
+    low = str(resolved).lower().replace("/", "\\")
     return any(marker in low for marker in _BLOCKED_SYSTEM_PATH_MARKERS)
 
 
@@ -793,8 +837,8 @@ def create_ui_app(
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     _LOCALHOST_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
-    allowed_workspace_roots: set[Path] = {Path.cwd().resolve()}
-    workspace_state: dict[str, str] = {"permission_mode": "auto"}
+    allowed_workspace_roots: set[Path] = set()
+    workspace_state: dict[str, str] = {"permission_mode": "readonly"}
 
     def _is_authenticated_request(request: Request) -> bool:
         if not api_token:
@@ -1015,10 +1059,12 @@ def create_ui_app(
     @app.get("/")
     async def index() -> Response:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        if api_token:
-            meta_tag = f'  <meta name="strata-token" content="{api_token}" />\n'
-            html = html.replace("</head>", f"{meta_tag}</head>", 1)
-        resp = HTMLResponse(content=html)
+        return HTMLResponse(content=html)
+
+    @app.post("/api/auth/session")
+    async def api_auth_session() -> Response:
+        """Bind an HttpOnly SameSite=Strict session cookie after authenticating via X-Strata-Token."""
+        resp = JSONResponse({"authenticated": True})
         if api_token:
             resp.set_cookie(
                 key="strata_session",
@@ -1346,11 +1392,17 @@ def create_ui_app(
                     download_url=download_url,
                     asset_name=asset_name,
                     sha256_url=update_state.get("sha256_url"),
+                    sigstore_url=update_state.get("sigstore_url"),
+                    repo=update_state["repo"],
+                    tag_name=update_state.get("tag_name"),
                     http_client=github_http_client_override,
                     progress_cb=_on_progress,
+                    require_sha256=True,
+                    require_sigstore=True,
                 )
                 update_state["downloaded_path"] = dl["path"]
                 update_state["sha256_verified"] = dl["sha256_verified"]
+                update_state["sigstore_verified"] = dl["sigstore_verified"]
                 update_state["status"] = "installing"
                 update_state["progress"] = 100
                 update_state["message"] = f"Launching {asset_name}..."
@@ -2233,6 +2285,11 @@ def create_ui_app(
             raise HTTPException(status_code=403, detail="Workspace is in read-only mode — saving files is blocked")
         safe_root = _authorize_workspace_root(req.root)
         target = _safe_resolve_under(safe_root, req.rel)
+        if target.suffix.lower() in _EXECUTABLE_SCRIPT_EXTS and not req.confirm_executable:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Writing executable or script file ({target.suffix.lower()}) requires explicit confirmation",
+            )
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(req.content, encoding="utf-8")
         return {"saved": True, "rel": req.rel, "bytes": len(req.content.encode("utf-8"))}

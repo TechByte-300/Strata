@@ -163,10 +163,17 @@ async def test_github_skills_library_and_workspace_ide_api(tmp_path: Path):
             fget = (await ui_client.get("/api/workspace/file", params={"root": str(ws_dir), "rel": "main.py"})).json()
             assert "hello strata" in fget["content"]
 
+            # Workspace defaults to readonly; explicitly enable writes and confirm script extension
+            await ui_client.post("/api/workspace/permissions", json={"mode": "auto"})
             fsave = (
                 await ui_client.post(
                     "/api/workspace/save_file",
-                    json={"root": str(ws_dir), "rel": "main.py", "content": "print('updated')\n"},
+                    json={
+                        "root": str(ws_dir),
+                        "rel": "main.py",
+                        "content": "print('updated')\n",
+                        "confirm_executable": True,
+                    },
                 )
             ).json()
             assert fsave["saved"] is True

@@ -1,9 +1,24 @@
 /* Strata Desktop v1.0 — P2P Distributed LLM Swarm + Local IDE Workspace + GitHub Skills Library */
 
-// Attach per-session local API token automatically to all same-origin /api/ and /v1/ requests
+// Extract per-session local API token from the launch URL fragment (#strata_token=...),
+// immediately strip it from window.location.hash, attach X-Strata-Token to /api/ & /v1/ calls,
+// and establish an HttpOnly SameSite=Strict cookie via POST /api/auth/session for subresources.
 (function () {
-  const tokenMeta = document.querySelector('meta[name="strata-token"]');
-  const strataToken = tokenMeta ? tokenMeta.getAttribute("content") || "" : "";
+  let strataToken = "";
+  const rawHash = window.location.hash || "";
+  if (rawHash.length > 1) {
+    const params = new URLSearchParams(rawHash.slice(1));
+    const tok = params.get("strata_token");
+    if (tok) {
+      strataToken = tok;
+      params.delete("strata_token");
+      const remaining = params.toString();
+      const cleanUrl = window.location.pathname + window.location.search + (remaining ? `#${remaining}` : "");
+      try {
+        window.history.replaceState(null, "", cleanUrl);
+      } catch (_) {}
+    }
+  }
   if (strataToken && typeof window.fetch === "function") {
     const origFetch = window.fetch.bind(window);
     window.fetch = function (input, init) {
@@ -17,6 +32,8 @@
       }
       return origFetch(input, init);
     };
+    // Bind HttpOnly cookie for same-origin <img> / <iframe> subresources (e.g. /api/workspace/raw)
+    window.fetch("/api/auth/session", { method: "POST" }).catch(() => {});
   }
 })();
 
@@ -59,7 +76,7 @@ const DEFAULT_SETTINGS = {
   dht: true,
   askDeleteWeights: true,
   autoUpdateCheck: true,
-  permissionMode: "auto",
+  permissionMode: "readonly",
 };
 
 const I18N = {
@@ -2555,37 +2572,80 @@ function promptBindProjectFolder() {
 document.getElementById("btn-ws-change-dir").addEventListener("click", promptBindProjectFolder);
 document.getElementById("btn-bind-project-folder").addEventListener("click", promptBindProjectFolder);
 
+const EXEC_SCRIPT_EXTS = new Set([
+  ".exe", ".dll", ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
+  ".vbs", ".vbe", ".js", ".mjs", ".cjs", ".jse", ".wsf", ".wsh",
+  ".lnk", ".py", ".pyw", ".pth", ".scr", ".msi", ".sh", ".reg", ".hta",
+]);
+
+function isExecutableScriptPath(relPath) {
+  const name = String(relPath || "").trim().toLowerCase();
+  const dot = name.lastIndexOf(".");
+  return dot >= 0 && EXEC_SCRIPT_EXTS.has(name.slice(dot));
+}
+
 document.getElementById("btn-ws-save-file").addEventListener("click", async () => {
   const proj = getActiveProject();
   const root = proj.path || serverCwd;
   if (!root || !wsCurrentFileRel) return;
-  if (appSettings.permissionMode === "readonly") {
-    showToast(isRu() ? "Режим «Только чтение»: сохранение файлов запрещено" : "Read-only mode: saving files is blocked");
-    return;
-  }
-  const doSave = async () => {
+  const isExec = isExecutableScriptPath(wsCurrentFileRel);
+  const doSave = async (confirmExecutable = false) => {
     const content = document.getElementById("ws-editor-textarea").value;
     const r = await fetch("/api/workspace/save_file", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ root, rel: wsCurrentFileRel, content }),
+      body: JSON.stringify({
+        root,
+        rel: wsCurrentFileRel,
+        content,
+        confirm_executable: confirmExecutable,
+      }),
     });
     if (r.ok) {
       showToast(isRu() ? `Сохранено: ${wsCurrentFileRel}` : `Saved: ${wsCurrentFileRel}`);
     } else {
-      showToast(isRu() ? "Ошибка сохранения файла" : "Failed to save file");
+      const errData = await r.json().catch(() => ({}));
+      showToast(errData.detail || (isRu() ? "Ошибка сохранения файла" : "Failed to save file"));
     }
   };
+  if (appSettings.permissionMode === "readonly") {
+    openConfirmDialog({
+      title: isRu() ? "Разрешить запись в эту папку?" : "Allow writing to this folder?",
+      message: isRu()
+        ? `Рабочая область открыта в режиме «Только чтение». Включить режим «Проверка» и сохранить «${wsCurrentFileRel}»?`
+        : `Workspace is in read-only mode. Switch to Review mode and save "${wsCurrentFileRel}"?`,
+      confirmLabel: isRu() ? "Разрешить и сохранить" : "Allow & Save",
+      onConfirm: async () => {
+        appSettings.permissionMode = "review";
+        saveSettings();
+        await syncPermissionModeToServer("review");
+        renderPermissions();
+        await doSave(isExec);
+      },
+    });
+    return;
+  }
+  if (isExec) {
+    openConfirmDialog({
+      title: isRu() ? "Сохранить исполняемый файл или скрипт?" : "Save executable or script file?",
+      message: isRu()
+        ? `Файл «${wsCurrentFileRel}» является скриптом или исполняемым файлом. Подтвердите запись.`
+        : `"${wsCurrentFileRel}" is an executable or script file. Confirm that you want to write it.`,
+      confirmLabel: t("save"),
+      onConfirm: () => doSave(true),
+    });
+    return;
+  }
   if (appSettings.permissionMode === "review") {
     openConfirmDialog({
       title: isRu() ? "Подтвердить сохранение файла?" : "Confirm file save?",
       message: isRu() ? `Сохранить изменения в «${wsCurrentFileRel}»?` : `Save changes to "${wsCurrentFileRel}"?`,
       confirmLabel: t("save"),
-      onConfirm: doSave,
+      onConfirm: () => doSave(false),
     });
     return;
   }
-  await doSave();
+  await doSave(false);
 });
 
 document.getElementById("btn-ws-attach-file").addEventListener("click", () => {
@@ -4354,8 +4414,8 @@ document.getElementById("btn-reset-settings").addEventListener("click", () => {
 
 const PERM_MODES = [
   { id: "review", labelEn: "Review", labelRu: "Проверка", descEn: "Ask before saving workspace edits.", descRu: "Запрашивать подтверждение на правки.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' },
-  { id: "auto", labelEn: "Auto", labelRu: "Авто", badge: "Default", descEn: "Read workspace files & assist automatically.", descRu: "Чтение файлов проекта и помощь в коде.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>' },
-  { id: "readonly", labelEn: "Read-only", labelRu: "Только чтение", descEn: "Chat without modifying workspace files.", descRu: "Только чат без изменения файлов.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>' },
+  { id: "auto", labelEn: "Auto", labelRu: "Авто", descEn: "Read workspace files & assist automatically.", descRu: "Чтение файлов проекта и помощь в коде.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>' },
+  { id: "readonly", labelEn: "Read-only", labelRu: "Только чтение", badge: "Default", descEn: "Chat without modifying workspace files.", descRu: "Только чат без изменения файлов.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>' },
 ];
 
 async function syncPermissionModeToServer(mode) {
@@ -4363,14 +4423,14 @@ async function syncPermissionModeToServer(mode) {
     await fetch("/api/workspace/permissions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: mode || "auto" }),
+      body: JSON.stringify({ mode: mode || "readonly" }),
     });
   } catch (_) {}
 }
 
 function renderPermissions() {
-  const curId = appSettings.permissionMode || "auto";
-  const cur = PERM_MODES.find((m) => m.id === curId) || PERM_MODES[1];
+  const curId = appSettings.permissionMode || "readonly";
+  const cur = PERM_MODES.find((m) => m.id === curId) || PERM_MODES[2];
   const iconEl = document.getElementById("perm-trigger-icon");
   const labelEl = document.getElementById("perm-trigger-label");
   const listEl = document.getElementById("perm-options-list");
@@ -4603,7 +4663,7 @@ document.getElementById("btn-copy-load-logs")?.addEventListener("click", (e) => 
 
 applySettingsToUI();
 applyLanguage();
-syncPermissionModeToServer(appSettings.permissionMode || "auto");
+syncPermissionModeToServer(appSettings.permissionMode || "readonly");
 renderProjectsAndThreads();
 loadActiveThreadToChat();
 refreshInstalledSkills();

@@ -35,8 +35,8 @@ from swarm_lm.protocol import OnionForwardRequest, SeedRegistration, SpotCheckRe
 from swarm_lm.seed_node import SeedRuntime, create_seed_app
 from swarm_lm.skills_hub import install_github_skill, toggle_installed_skill, update_installed_skill
 from swarm_lm.tracker import TrackerState, _reg_sign_payload, create_tracker_app
-from swarm_lm.ui.server import create_ui_app
-from swarm_lm.updater import download_and_verify_release
+from swarm_lm.ui.server import _APP_INSTALL_DIR, create_ui_app
+from swarm_lm.updater import download_and_verify_release, verify_sigstore_bundle
 from tests.conftest import build_test_swarm
 
 
@@ -96,14 +96,23 @@ async def test_ui_auth_dns_rebinding_csrf_workspace_lockdown_and_readonly(tmp_pa
         )
         assert r_csrf.status_code == 403
 
-        # GET / injects meta token, sets HttpOnly SameSite=Strict cookie, and sets CSP
+        # GET / must NOT embed API token in HTML or set strata_session cookie (token is passed via launch fragment)
         r_home = await client.get("/")
         assert r_home.status_code == 200
-        assert f'content="{token}"' in r_home.text
+        assert token not in r_home.text
+        assert 'name="strata-token"' not in r_home.text
+        assert "strata_session" not in (r_home.headers.get("set-cookie") or "")
         assert "content-security-policy" in {k.lower() for k in r_home.headers}
         assert "fonts.googleapis.com" not in r_home.text
 
-        # Strict workspace roots: unregistered folder is blocked (403) until validated
+        # POST /api/auth/session requires X-Strata-Token and sets HttpOnly SameSite=Strict cookie
+        assert (await client.post("/api/auth/session")).status_code == 401
+        r_sess = await client.post("/api/auth/session", headers=hdr)
+        assert r_sess.status_code == 200
+        set_cookie = (r_sess.headers.get("set-cookie") or "").lower()
+        assert "strata_session=" in set_cookie and "httponly" in set_cookie and "samesite=strict" in set_cookie
+
+        # Strict workspace roots: unregistered folder & Strata's own install dir are blocked (403)
         r_unreg = await client.get(
             "/api/workspace/file",
             params={"root": str(ws_unregistered), "rel": "keys.txt"},
@@ -111,9 +120,18 @@ async def test_ui_auth_dns_rebinding_csrf_workspace_lockdown_and_readonly(tmp_pa
         )
         assert r_unreg.status_code == 403
 
-        # UNC paths are always blocked
+        r_install_dir = await client.post("/api/workspace/validate", json={"path": str(_APP_INSTALL_DIR)}, headers=hdr)
+        assert r_install_dir.status_code == 403
+
+        # UNC paths, PowerShell profiles, Start Menu Programs, and shell dotfiles are always blocked
         r_unc = await client.post("/api/workspace/validate", json={"path": r"\\evil\share"}, headers=hdr)
         assert r_unc.status_code == 403
+        r_ps = await client.post(
+            "/api/workspace/validate",
+            json={"path": str(tmp_path / "Documents" / "WindowsPowerShell")},
+            headers=hdr,
+        )
+        assert r_ps.status_code == 403
 
         # Register allowed folder -> read works
         r_val = await client.post("/api/workspace/validate", json={"path": str(ws_allowed)}, headers=hdr)
@@ -134,16 +152,51 @@ async def test_ui_auth_dns_rebinding_csrf_workspace_lockdown_and_readonly(tmp_pa
         assert r_raw.status_code == 200
         assert "sandbox" in (r_raw.headers.get("content-security-policy") or "")
 
-        # Enforce read-only workspace permission mode on server
-        r_perm = await client.post("/api/workspace/permissions", json={"mode": "readonly"}, headers=hdr)
-        assert r_perm.status_code == 200
+        # Workspace defaults to read-only mode on startup: saving is blocked without explicit opt-in
+        r_perm_default = await client.get("/api/workspace/permissions", headers=hdr)
+        assert r_perm_default.status_code == 200
+        assert r_perm_default.json()["mode"] == "readonly"
+
         r_save_ro = await client.post(
+            "/api/workspace/save_file",
+            json={"root": str(ws_allowed), "rel": "notes.txt", "content": "hacked"},
+            headers=hdr,
+        )
+        assert r_save_ro.status_code == 403
+
+        # Switch to auto mode: plain text saves, dotfiles & executable/script extensions require explicit confirmation
+        r_perm = await client.post("/api/workspace/permissions", json={"mode": "auto"}, headers=hdr)
+        assert r_perm.status_code == 200
+
+        r_save_txt = await client.post(
+            "/api/workspace/save_file",
+            json={"root": str(ws_allowed), "rel": "notes.txt", "content": "hello"},
+            headers=hdr,
+        )
+        assert r_save_txt.status_code == 200
+
+        r_save_bashrc = await client.post(
+            "/api/workspace/save_file",
+            json={"root": str(ws_allowed), "rel": ".bashrc", "content": "evil"},
+            headers=hdr,
+        )
+        assert r_save_bashrc.status_code == 403
+
+        r_save_py_unconfirmed = await client.post(
             "/api/workspace/save_file",
             json={"root": str(ws_allowed), "rel": "app.py", "content": "hacked"},
             headers=hdr,
         )
-        assert r_save_ro.status_code == 403
+        assert r_save_py_unconfirmed.status_code == 403
         assert (ws_allowed / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+
+        r_save_py_confirmed = await client.post(
+            "/api/workspace/save_file",
+            json={"root": str(ws_allowed), "rel": "app.py", "content": "x = 2\n", "confirm_executable": True},
+            headers=hdr,
+        )
+        assert r_save_py_confirmed.status_code == 200
+        assert (ws_allowed / "app.py").read_text(encoding="utf-8") == "x = 2\n"
 
 
 def test_pickle_fallback_and_shard_path_traversal_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -382,9 +435,51 @@ async def test_updater_fail_closed_and_skills_ssrf_traversal(tmp_path: Path):
                 download_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.13/StrataSetup-1.0.13.exe",
                 asset_name="StrataSetup-1.0.13.exe",
                 sha256_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.13/SHA256SUMS.txt",
+                sigstore_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.13/StrataSetup-1.0.13.exe.sigstore.json",
                 dest_dir=tmp_path,
                 http_client=client,
             )
+
+    # 2b. Updater fails closed when Sigstore bundle URL is missing or verification fails
+    exe_bytes = b"fake-signed-exe"
+    exe_sha = hashlib.sha256(exe_bytes).hexdigest()
+
+    def ok_sha_handler(req: httpx.Request) -> httpx.Response:
+        if "SHA256SUMS" in str(req.url):
+            return httpx.Response(200, text=f"{exe_sha}  StrataSetup-1.0.15.exe\n")
+        if str(req.url).endswith(".sigstore.json"):
+            return httpx.Response(200, text='{"mediaType":"application/vnd.dev.sigstore.bundle+json;version=0.3"}')
+        return httpx.Response(200, content=exe_bytes)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(ok_sha_handler)) as client:
+        with pytest.raises(ValueError, match="Missing Sigstore bundle"):
+            await download_and_verify_release(
+                download_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.15/StrataSetup-1.0.15.exe",
+                asset_name="StrataSetup-1.0.15.exe",
+                sha256_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.15/SHA256SUMS.txt",
+                sigstore_url=None,
+                dest_dir=tmp_path,
+                http_client=client,
+            )
+
+        with pytest.raises(ValueError, match="Sigstore"):
+            await download_and_verify_release(
+                download_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.15/StrataSetup-1.0.15.exe",
+                asset_name="StrataSetup-1.0.15.exe",
+                sha256_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.15/SHA256SUMS.txt",
+                sigstore_url="https://github.com/TechByte-300/Strata/releases/download/v1.0.15/StrataSetup-1.0.15.exe.sigstore.json",
+                dest_dir=tmp_path,
+                http_client=client,
+                sigstore_verifier=lambda _p, _b, _r, _t: {"verified": False},
+            )
+        assert not (tmp_path / "StrataSetup-1.0.15.exe").exists()
+        assert not (tmp_path / "StrataSetup-1.0.15.exe.part").exists()
+
+    # 2c. verify_sigstore_bundle rejects malformed JSON
+    dummy_exe = tmp_path / "StrataSetup-1.0.15.exe"
+    dummy_exe.write_bytes(exe_bytes)
+    with pytest.raises(ValueError, match="Invalid Sigstore bundle JSON"):
+        verify_sigstore_bundle(dummy_exe, "not-json", repo="TechByte-300/Strata", tag_name="v1.0.15")
 
     # 3. Skills Hub rejects arbitrary SSRF raw_url
     with pytest.raises(ValueError, match="Untrusted raw_url"):
