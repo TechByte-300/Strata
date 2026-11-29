@@ -35,10 +35,11 @@ from swarm_lm.protocol import (
 )
 from swarm_lm.secret_sharing import (
     choose_random_share_count,
-    reconstruct_shares,
+    group_peers_by_quant,
+    reconstruct_shares_ring,
     select_diverse_peers,
     select_random_peers,
-    split_secret_shares,
+    split_secret_shares_ring,
 )
 from swarm_lm.tracker import _spot_sign_payload
 
@@ -261,7 +262,8 @@ class SwarmClient:
         include_bias: bool,
     ) -> torch.Tensor:
         envelope, return_keys = wrap_onion_with_keys([(hop.url, hop.public_key_b64)])
-        b64, shape, dtype = serialize_tensor(share, dtype="float32")
+        wire_dtype = "int64" if share.dtype == torch.int64 else "float32"
+        b64, shape, dtype = serialize_tensor(share, dtype=wire_dtype)
         enc_tensor = encrypt_tensor_for_hop(hop.public_key_b64, b64, shape, dtype)
         payload = LinearForwardRequest(
             layer_idx=layer_idx,
@@ -269,7 +271,7 @@ class SwarmClient:
             include_bias=include_bias,
             onion_envelope=envelope,
             encrypted_tensor=enc_tensor,
-            tensor_dtype="float32",
+            tensor_dtype=wire_dtype,
         )
         client = self._get_client()
         resp = await client.post(
@@ -280,7 +282,8 @@ class SwarmClient:
         resp.raise_for_status()
         fw = LinearForwardResponse.model_validate(resp.json())
         out_b64, out_shape, out_dtype = peel_return_onion(return_keys, fw.encrypted_tensor)
-        return deserialize_tensor(out_b64, out_shape, out_dtype, device="cpu", target_dtype=torch.float32)
+        target_dt = torch.int64 if out_dtype == "int64" else torch.float32
+        return deserialize_tensor(out_b64, out_shape, out_dtype, device="cpu", target_dtype=target_dt)
 
     async def _forward_linear_secret_shared(
         self,
@@ -296,20 +299,23 @@ class SwarmClient:
         seg_layer_end: int,
         excluded_nodes: list[str],
     ) -> tuple[torch.Tensor, int, list[dict[str, Any]]]:
-        """Split `hidden` into k random additive shares (k in [min_shares, max_shares]),
-        run them in parallel on k distinct peers, and optionally Spot-Check a random share."""
+        """Split `hidden` into k uniformly random additive shares in Z_{2^64} (int64),
+        run them in parallel on k distinct /24 peers with identical weight_quant,
+        and optionally Spot-Check a random share bit-for-bit."""
         live_peers = [p for p in peers if p.node_id not in excluded_nodes]
+        # Never mix different weight quantization formats (e.g. NF4 + FP16) on the same secret
+        quant_matched = group_peers_by_quant(live_peers)
         # Anti-Sybil: enforce distinct /24 subnets so a single-IP/subnet farm never gets 2 shares
-        diverse_pool = select_diverse_peers(live_peers, len(live_peers), strict_subnet_diversity=True)
+        diverse_pool = select_diverse_peers(quant_matched, len(quant_matched), strict_subnet_diversity=True)
         k = choose_random_share_count(len(diverse_pool), min_shares=min_shares, max_shares=max_shares)
         if k < 2:
             if not live_peers:
                 raise RuntimeError(f"No live peers available for layer {layer_idx}")
-            out = await self._forward_linear_single(live_peers[0], layer_idx, proj, hidden, include_bias=True)
+            out = await self._forward_linear_single(live_peers[0], layer_idx, proj, hidden.float(), include_bias=True)
             return out, 1, []
 
         selected = select_random_peers(diverse_pool, k)
-        shares = split_secret_shares(hidden, k)
+        shares = split_secret_shares_ring(hidden, k)
         results = list(
             await asyncio.gather(
                 *[
@@ -329,7 +335,7 @@ class SwarmClient:
         if spot_check_rate > 0.0 and len(selected) >= 2 and random.random() < spot_check_rate:
             check_idx = secrets.randbelow(len(selected))
             target_hop = selected[check_idx]
-            ref_candidates = [p for p in live_peers if p.node_id != target_hop.node_id]
+            ref_candidates = [p for p in quant_matched if p.node_id != target_hop.node_id]
             if ref_candidates:
                 ref_hop = ref_candidates[secrets.randbelow(len(ref_candidates))]
                 try:
@@ -340,9 +346,13 @@ class SwarmClient:
                         shares[check_idx],
                         include_bias=(check_idx == 0),
                     )
-                    v1 = results[check_idx].reshape(-1).float()
-                    v2 = ref_out.reshape(-1).float()
-                    cos_sim = float(F.cosine_similarity(v1.unsqueeze(0), v2.unsqueeze(0)).item())
+                    if results[check_idx].dtype == torch.int64 and ref_out.dtype == torch.int64:
+                        # Exact bit-for-bit equality in Z_{2^64} catches even a 1-bit sabotage
+                        cos_sim = 1.0 if torch.equal(results[check_idx], ref_out) else 0.0
+                    else:
+                        v1 = results[check_idx].reshape(-1).float()
+                        v2 = ref_out.reshape(-1).float()
+                        cos_sim = float(F.cosine_similarity(v1.unsqueeze(0), v2.unsqueeze(0)).item())
 
                     now = time.time()
                     report = SpotCheckReport(
@@ -385,7 +395,7 @@ class SwarmClient:
                 except Exception:
                     pass
 
-        return reconstruct_shares(results), k, spot_events
+        return reconstruct_shares_ring(results), k, spot_events
 
     async def _forward_segment_secret_shared(
         self,
@@ -778,8 +788,9 @@ class SwarmClient:
                         fast_middle_hops = 0
                         for seg_idx, seg in enumerate(chain.segments):
                             seg_peers = [p for p in [seg.primary, *seg.backups] if p.node_id not in excluded]
+                            quant_peers = group_peers_by_quant(seg_peers)
                             diverse_cnt = len(
-                                select_diverse_peers(seg_peers, len(seg_peers), strict_subnet_diversity=True)
+                                select_diverse_peers(quant_peers, len(quant_peers), strict_subnet_diversity=True)
                             )
                             can_ss = diverse_cnt >= max(2, int(min_shares))
                             if not can_ss:

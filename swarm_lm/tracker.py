@@ -61,6 +61,7 @@ class SeedRecord:
     latency_ms: float = 10.0
     power_limit_pct: int = 10
     vram_budget_mb: int = 2048
+    weight_quant: str = "none"
     registered_at: float = field(default_factory=time.time)
     last_heartbeat: float = field(default_factory=time.time)
     tokens_processed: int = 0
@@ -365,6 +366,7 @@ class TrackerState:
                     layer_end=b.layer_end,
                     tee_enabled=b.tee_enabled,
                     latency_ms=b.latency_ms,
+                    weight_quant=b.weight_quant,
                 )
                 for b in candidates
                 if b.node_id != prim.node_id
@@ -384,6 +386,7 @@ class TrackerState:
                         layer_end=prim.layer_end,
                         tee_enabled=prim.tee_enabled,
                         latency_ms=prim.latency_ms,
+                        weight_quant=prim.weight_quant,
                     ),
                     backups=backups,
                 )
@@ -576,6 +579,7 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
             latency_ms=reg.latency_ms,
             power_limit_pct=reg.power_limit_pct,
             vram_budget_mb=reg.vram_budget_mb,
+            weight_quant=reg.weight_quant,
             registered_at=existing.registered_at if existing else now,
             last_heartbeat=now,
             tokens_processed=tokens,

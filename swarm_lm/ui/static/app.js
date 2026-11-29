@@ -3936,7 +3936,7 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.1.0"}`;
+    const appVer = `v${data.version || "1.1.1"}`;
     document.getElementById("mode-badge").textContent = appVer;
     const brandChip = document.querySelector(".brand-chip");
     if (brandChip) brandChip.title = `Strata ${appVer}`;
@@ -4596,8 +4596,8 @@ function renderUpdateUI(u) {
   if (btnSettingsCheck) btnSettingsCheck.textContent = isRu() ? "Проверить обновления" : "Check for updates";
 
   const st = u.status || "idle";
-  const latest = u.latest_version || u.current_version || "1.1.0";
-  const cur = u.current_version || "1.1.0";
+  const latest = u.latest_version || u.current_version || "1.1.1";
+  const cur = u.current_version || "1.1.1";
 
   if (statusText) {
     if (st === "checking") {

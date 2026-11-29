@@ -275,6 +275,10 @@ def serialize_tensor(tensor: torch.Tensor, dtype: str = "float16") -> tuple[str,
         payload = struct.pack("<f", scale) + q.tobytes()
         return base64.b64encode(payload).decode("ascii"), shape, "int8"
 
+    if dtype == "int64":
+        arr = tensor.detach().to(device="cpu", dtype=torch.int64).contiguous().numpy().astype("<i8", copy=False)
+        return base64.b64encode(arr.tobytes()).decode("ascii"), shape, "int64"
+
     if dtype not in _FLOAT_DTYPE_MAP:
         raise ValueError(f"Unsupported tensor dtype: {dtype}")
     torch_dtype, np_dtype = _FLOAT_DTYPE_MAP[dtype]
@@ -329,6 +333,14 @@ def deserialize_tensor(
         (scale,) = struct.unpack("<f", raw[:4])
         q = np.frombuffer(raw[4:], dtype=np.int8).reshape(shape).copy()
         arr = q.astype(np.float32) * scale
+        return torch.from_numpy(arr).to(device=device, dtype=out_dtype)
+
+    if dtype == "int64":
+        expected_bytes = num_elems * 8
+        if len(raw) != expected_bytes:
+            raise ValueError(f"INT64 buffer size mismatch: expected {expected_bytes} bytes, got {len(raw)}")
+        arr = np.frombuffer(raw, dtype="<i8").reshape(shape).copy()
+        out_dtype = target_dtype if target_dtype is not None else torch.int64
         return torch.from_numpy(arr).to(device=device, dtype=out_dtype)
 
     if dtype not in _FLOAT_DTYPE_MAP:

@@ -292,6 +292,7 @@ class SeedRuntime:
             latency_ms=self.latency_ms,
             power_limit_pct=self.power_limit_pct,
             vram_budget_mb=self.vram_budget_mb,
+            weight_quant=str(getattr(self.layer_slice, "weight_quant", "none") or "none"),
             sign_pub_b64=self.sign_keypair.public_key_b64,
             timestamp=now,
         )
@@ -410,12 +411,13 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             t_b64, t_shape, t_dtype = decrypt_tensor_for_hop(runtime.keypair.private_key, req.encrypted_tensor)
             if len(t_shape) != 3 or t_shape[0] != 1 or not (1 <= t_shape[1] <= MAX_SEQ_LEN):
                 raise ValueError("Invalid linear share tensor shape")
+            is_ring = t_dtype == "int64"
             share_tensor = deserialize_tensor(
                 t_b64,
                 t_shape,
                 dtype=t_dtype,
-                device=runtime.layer_slice.device,
-                target_dtype=runtime.layer_slice.param_dtype,
+                device="cpu" if is_ring else runtime.layer_slice.device,
+                target_dtype=torch.int64 if is_ring else torch.float32,
             )
             out = runtime.layer_slice.forward_linear(
                 layer_idx=req.layer_idx,
@@ -432,14 +434,18 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             await asyncio.sleep(runtime.latency_ms / 1000.0)
 
         if runtime.malicious:
-            out = out + torch.randn_like(out) * 5.0
+            if out.dtype == torch.int64:
+                out = out + torch.randint(-1_000_000_000, 1_000_000_000, out.shape, dtype=torch.int64)
+            else:
+                out = out + torch.randn_like(out) * 5.0
 
         ret_key_b64 = hop_layer.get("ret_key")
         if not isinstance(ret_key_b64, str):
             raise HTTPException(status_code=400, detail="Missing return encryption key")
         ret_key = base64.b64decode(ret_key_b64, validate=True)
 
-        out_b64, out_shape, out_dtype = serialize_tensor(out, dtype="float32")
+        wire_out_dtype = "int64" if out.dtype == torch.int64 else "float32"
+        out_b64, out_shape, out_dtype = serialize_tensor(out, dtype=wire_out_dtype)
         ret_plain = encode_return_tensor_payload(out_b64, out_shape, out_dtype)
         wrapped_ret = wrap_return_layer(ret_key, ret_plain)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0

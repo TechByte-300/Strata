@@ -1,25 +1,73 @@
-"""N-Party Additive Secret Sharing (Information-Theoretic Privacy) for Distributed LLM Linear Layers.
+"""N-Party Modular Additive Secret Sharing over Z_{2^64} (Information-Theoretic Privacy) for Distributed LLM Linear Layers.
 
 Given a secret activation tensor `x` and `k >= 2` independent non-colluding seed nodes holding
-the same linear weight matrix `W`:
-  1. Choose `k` randomly in `[min_shares, min(max_shares, available_peers)]` (using OS CSPRNG).
-  2. Sample `k - 1` random Gaussian noise shares R_1, ..., R_{k-1} with large scale so each share
-     is statistically indistinguishable from white noise.
-  3. Set R_k = x - sum(R_1 .. R_{k-1}), and shuffle share assignment across peers.
-  4. Each peer computes Y_i = R_i @ W^T (+ b only for share 0).
-  5. Client sums Y = sum(Y_1 .. Y_k) = x @ W^T + b — exact with zero accuracy loss.
+the same linear weight matrix `W` (with identical `weight_quant` and distinct `/24` subnets):
+  1. Encode `x` into fixed-point integers in Z_{2^64}: x_hat = round(x * 2^16) mod 2^64.
+  2. Choose `k` randomly in `[min_shares, min(max_shares, diverse_peers)]` (using OS CSPRNG).
+  3. Sample `k - 1` UNIFORMLY random 64-bit integers R_1, ..., R_{k-1} ~ Uniform(Z_{2^64}) via os.urandom.
+  4. Set R_k = (x_hat - sum(R_1 .. R_{k-1})) mod 2^64, and shuffle share assignment across peers.
+     Any strict subset of < k shares is identically Uniform(Z_{2^64}) -> strictly 0 bits of leakage (Shannon secrecy).
+  5. Each peer computes Y_i = (R_i @ W_hat^T + b_hat) mod 2^64 in exact int64 arithmetic (zero FP16 rounding loss).
+  6. Client sums Y_hat = sum(Y_1 .. Y_k) mod 2^64 and decodes Y = Y_hat / 2^32.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import os
 import secrets
 from typing import Callable, Sequence, TypeVar
 from urllib.parse import urlparse
 
+import numpy as np
 import torch
 
 T = TypeVar("T")
+
+RING_SCALE_BITS = 16
+RING_SCALE = float(1 << RING_SCALE_BITS)          # 2^16 = 65536
+RING_OUT_SCALE_BITS = 2 * RING_SCALE_BITS         # 32
+RING_OUT_SCALE = float(1 << RING_OUT_SCALE_BITS)  # 2^32
+
+
+def encode_fixed_point(tensor: torch.Tensor, scale_bits: int = RING_SCALE_BITS) -> torch.Tensor:
+    """Encode a floating-point tensor into signed int64 fixed-point in Z_{2^64}."""
+    scale = float(1 << scale_bits)
+    return torch.round(tensor.detach().to(device="cpu", dtype=torch.float64) * scale).to(torch.int64)
+
+
+def decode_fixed_point(ring_tensor: torch.Tensor, scale_bits: int = RING_OUT_SCALE_BITS) -> torch.Tensor:
+    """Decode a signed int64 ring tensor from Z_{2^64} back to float32."""
+    scale = float(1 << scale_bits)
+    return (ring_tensor.detach().to(device="cpu", dtype=torch.int64).to(torch.float64) / scale).to(torch.float32)
+
+
+def group_peers_by_quant(
+    peers: Sequence[T],
+    *,
+    quant_getter: Callable[[T], str] = lambda p: str(getattr(p, "weight_quant", "none") or "none").lower(),
+) -> list[T]:
+    """Return the largest peer subgroup with identical `weight_quant` (preferring 'none'/full precision).
+
+    Mixing different weight formats (e.g. NF4 + FP16) in additive secret sharing causes the random
+    mask R to multiply (W_nf4 - W_fp16), corrupting the reconstructed output.
+    """
+    if not peers:
+        return []
+    groups: dict[str, list[T]] = {}
+    for p in peers:
+        q = quant_getter(p)
+        groups.setdefault(q, []).append(p)
+    # Prefer the group with most distinct /24 subnets, breaking ties toward unquantized ('none')
+    best_q = max(
+        groups.keys(),
+        key=lambda q: (
+            len({subnet_key(str(getattr(p, "url", ""))) for p in groups[q]}),
+            len(groups[q]),
+            1 if q == "none" else 0,
+        ),
+    )
+    return groups[best_q]
 
 
 def subnet_key(url: str) -> str:
@@ -132,40 +180,34 @@ def select_random_peers(peers: Sequence[T], count: int) -> list[T]:
     return pool[:n]
 
 
-def split_secret_shares(
+def split_secret_shares_ring(
     tensor: torch.Tensor,
     num_shares: int,
     *,
-    noise_scale: float | None = None,
+    scale_bits: int = RING_SCALE_BITS,
 ) -> list[torch.Tensor]:
-    """Split `tensor` into `num_shares >= 2` additive shares whose sum equals `tensor` in float32.
+    """Split `tensor` into `num_shares >= 2` uniformly random additive shares in Z_{2^64} (int64).
 
-    Every individual share (and any strict subset of shares) is masked by high-variance
-    cryptographically seeded random noise so no single peer can recover `tensor`.
+    Uses OS CSPRNG (`os.urandom`) to sample `k - 1` shares uniformly over all 2^64 ring elements.
+    Any strict subset of `< k` shares is statistically identical to Uniform(Z_{2^64}) — strictly
+    0 bits of mutual information with `tensor` (information-theoretic Shannon secrecy).
     """
     k = int(num_shares)
     if k < 2:
         raise ValueError(f"Secret sharing requires at least 2 shares, got {k}")
 
-    x = tensor.detach().to(device="cpu", dtype=torch.float32)
-    if noise_scale is None:
-        # Keep scale large enough to mask signal direction/magnitude while preserving float32 precision
-        std = float(x.std().item()) if x.numel() > 1 else float(x.abs().max().item())
-        scale = max(4.0, min(64.0, std * 8.0))
-    else:
-        scale = max(1.0, float(noise_scale))
-
-    gen = torch.Generator(device="cpu")
-    gen.manual_seed(secrets.randbits(63))
+    x_hat = encode_fixed_point(tensor, scale_bits=scale_bits)
+    num_bytes = x_hat.numel() * 8
 
     shares: list[torch.Tensor] = []
-    acc = torch.zeros_like(x, dtype=torch.float32)
+    acc = torch.zeros_like(x_hat, dtype=torch.int64)
     for _ in range(k - 1):
-        r = torch.randn(x.shape, generator=gen, dtype=torch.float32) * scale
+        raw = os.urandom(num_bytes)
+        r = torch.from_numpy(np.frombuffer(raw, dtype="<i8").copy()).reshape(x_hat.shape)
         shares.append(r)
-        acc = acc + r
+        acc = acc + r  # Two's-complement wrapping addition mod 2^64
 
-    last_share = x - acc
+    last_share = x_hat - acc  # Wrapping subtraction mod 2^64
     shares.append(last_share)
 
     # Randomly permute share order so no peer knows whether it holds the remainder share
@@ -176,11 +218,20 @@ def split_secret_shares(
     return shares
 
 
-def reconstruct_shares(shares: Sequence[torch.Tensor]) -> torch.Tensor:
-    """Reconstruct the exact linear output by summing all `k` peer responses in float32."""
+def reconstruct_shares_ring(
+    shares: Sequence[torch.Tensor],
+    *,
+    scale_bits: int = RING_OUT_SCALE_BITS,
+) -> torch.Tensor:
+    """Reconstruct exact linear output by summing int64 ring shares mod 2^64 and decoding to float32."""
     if not shares:
         raise ValueError("Cannot reconstruct from empty share list")
-    out = shares[0].detach().to(device="cpu", dtype=torch.float32).clone()
+    acc = shares[0].detach().to(device="cpu", dtype=torch.int64).clone()
     for s in shares[1:]:
-        out = out + s.detach().to(device="cpu", dtype=torch.float32)
-    return out
+        acc = acc + s.detach().to(device="cpu", dtype=torch.int64)
+    return decode_fixed_point(acc, scale_bits=scale_bits)
+
+
+# Backwards-compatible aliases
+split_secret_shares = split_secret_shares_ring
+reconstruct_shares = reconstruct_shares_ring

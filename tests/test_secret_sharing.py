@@ -10,10 +10,14 @@ import torch.nn.functional as F
 from swarm_lm.client import SwarmClient
 from swarm_lm.model_slice import TinyDemoTransformer, TinyEdgeModel, TinyLayerSlice
 from swarm_lm.secret_sharing import (
+    RING_OUT_SCALE_BITS,
+    RING_SCALE_BITS,
     choose_random_share_count,
-    reconstruct_shares,
+    encode_fixed_point,
+    group_peers_by_quant,
+    reconstruct_shares_ring,
     select_diverse_peers,
-    split_secret_shares,
+    split_secret_shares_ring,
     subnet_key,
 )
 from swarm_lm.seed_node import SeedRuntime, create_seed_app
@@ -27,21 +31,43 @@ def test_secret_sharing_math_exact_and_masks_signal():
     w = torch.randn(256, 128, dtype=torch.float32) * 0.05
     b = torch.randn(256, dtype=torch.float32) * 0.02
     expected = F.linear(x, w, b)
+    w_i64 = encode_fixed_point(w)
+    b_i64 = encode_fixed_point(b, scale_bits=RING_OUT_SCALE_BITS)
 
-    # Test k = 2, 3, 5, 9 shares
+    # Test k = 2, 3, 5, 9 shares in Z_{2^64}
     for k in (2, 3, 5, 9):
-        shares = split_secret_shares(x, k)
+        shares = split_secret_shares_ring(x, k)
         assert len(shares) == k
-        # Exact reconstruction of input
-        assert torch.allclose(reconstruct_shares(shares), x, atol=1e-4)
-        # No single share reveals the signal (low cosine similarity to x)
+        assert all(s.dtype == torch.int64 for s in shares)
+        # Exact reconstruction of input (fixed-point precision 2^-16)
+        assert torch.allclose(reconstruct_shares_ring(shares, scale_bits=RING_SCALE_BITS), x, atol=1e-4)
+        # Every single share spans full 64-bit uniform range (zero bias toward x)
         for s in shares:
-            cos = abs(float(F.cosine_similarity(s.reshape(1, -1), x.reshape(1, -1)).item()))
-            assert cos < 0.35, f"Single share leaked too much signal: cos={cos}"
-        # Linear evaluation on each share (bias only on share 0) -> exact output
-        outs = [F.linear(s, w, b if i == 0 else None) for i, s in enumerate(shares)]
-        reconstructed = reconstruct_shares(outs)
-        assert torch.allclose(reconstructed, expected, atol=1e-4)
+            assert s.abs().max().item() > (1 << 50)
+        # Exact modular int64 linear evaluation on each share (bias only on share 0)
+        outs = [
+            torch.matmul(s, w_i64.T) + (b_i64 if i == 0 else 0)
+            for i, s in enumerate(shares)
+        ]
+        reconstructed = reconstruct_shares_ring(outs)
+        assert torch.allclose(reconstructed, expected, atol=5e-4)
+
+
+def test_group_peers_by_quant_never_mixes_nf4_and_fp16():
+    class _Peer:
+        def __init__(self, nid: str, url: str, wq: str) -> None:
+            self.node_id = nid
+            self.url = url
+            self.weight_quant = wq
+
+    peers = [
+        _Peer("p1", "http://198.51.100.1:5001", "none"),
+        _Peer("p2", "http://198.51.101.1:5001", "none"),
+        _Peer("p3", "http://203.0.113.1:5001", "nf4"),
+    ]
+    grp = group_peers_by_quant(peers)
+    assert len(grp) == 2
+    assert {p.weight_quant for p in grp} == {"none"}
 
 
 def test_choose_random_share_count_varies_from_2_to_n():

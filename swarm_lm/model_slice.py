@@ -305,14 +305,17 @@ class TinyLayerSlice:
         *,
         include_bias: bool = True,
     ) -> torch.Tensor:
-        """Execute a single linear projection on a secret share (bias applied only when include_bias=True)."""
+        """Execute a single linear projection on a secret share.
+
+        When `hidden.dtype == torch.int64`, performs exact wrapping modular arithmetic in Z_{2^64}
+        on CPU (zero FP16/FP32 rounding loss on any GPU/CPU). Otherwise computes in float32.
+        """
         local_idx = layer_idx - self.layer_start
         if local_idx < 0 or local_idx >= len(self.layers):
             raise ValueError(f"layer_idx {layer_idx} out of range [{self.layer_start}, {self.layer_end})")
         if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192:
             raise ValueError("Activation tensor dimensions exceed allowed bounds")
         blk = self.layers[local_idx]
-        x = hidden.to(device=self.device, dtype=self.param_dtype)
         mod_map = {
             "qkv": blk.qkv,
             "o_proj": blk.o_proj,
@@ -322,8 +325,18 @@ class TinyLayerSlice:
         mod = mod_map.get(proj)
         if mod is None:
             raise ValueError(f"Unknown TinyCausalBlock projection: {proj!r}")
-        bias = mod.bias if include_bias else None
-        return F.linear(x, mod.weight, bias)
+        if hidden.dtype == torch.int64:
+            from swarm_lm.secret_sharing import RING_OUT_SCALE_BITS, encode_fixed_point
+
+            x_i64 = hidden.detach().to(device="cpu", dtype=torch.int64)
+            w_i64 = encode_fixed_point(mod.weight)
+            out_i64 = torch.matmul(x_i64, w_i64.T)
+            if include_bias and mod.bias is not None:
+                out_i64 = out_i64 + encode_fixed_point(mod.bias, scale_bits=RING_OUT_SCALE_BITS)
+            return out_i64
+        x = hidden.to(device=self.device, dtype=torch.float32)
+        bias = mod.bias.float() if (include_bias and mod.bias is not None) else None
+        return F.linear(x, mod.weight.float(), bias)
 
     @torch.no_grad()
     def forward(
@@ -1210,13 +1223,32 @@ class HFLayerSlice:
         mod = mod_map.get(proj)
         if mod is None:
             raise ValueError(f"Unknown HFLayerSlice projection: {proj!r}")
+        if hidden.dtype == torch.int64:
+            from swarm_lm.secret_sharing import RING_OUT_SCALE_BITS, encode_fixed_point
+
+            x_i64 = hidden.detach().to(device="cpu", dtype=torch.int64)
+            if isinstance(mod, nn.Linear):
+                w_float = mod.weight
+                bias_t = mod.bias
+            elif hasattr(mod, "dequantize_weight"):
+                w_float = mod.dequantize_weight()
+                bias_t = getattr(mod, "bias", None)
+            else:
+                w_float = mod.weight
+                bias_t = getattr(mod, "bias", None)
+            w_i64 = encode_fixed_point(w_float)
+            out_i64 = torch.matmul(x_i64, w_i64.T)
+            if include_bias and bias_t is not None:
+                out_i64 = out_i64 + encode_fixed_point(bias_t, scale_bits=RING_OUT_SCALE_BITS)
+            return out_i64
+        x = hidden.to(device=self.device, dtype=torch.float32)
         if isinstance(mod, nn.Linear):
-            bias = mod.bias if include_bias else None
-            return F.linear(x, mod.weight, bias)
+            bias = mod.bias.float() if (include_bias and mod.bias is not None) else None
+            return F.linear(x, mod.weight.float(), bias)
         # QuantizedLinear or custom linear module
-        out = mod(x)
+        out = mod(x.to(dtype=self.param_dtype)).float()
         if not include_bias and getattr(mod, "bias", None) is not None:
-            out = out - mod.bias
+            out = out - mod.bias.float()
         return out
 
     @torch.no_grad()

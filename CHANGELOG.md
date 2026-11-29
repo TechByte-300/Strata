@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-30
+
+### Security & Accuracy
+- **True Modular Additive Secret Sharing over $\mathbb{Z}_{2^{64}}$ (`int64` fixed-point)** (`swarm_lm/secret_sharing.py`, `swarm_lm/crypto.py`, `swarm_lm/model_slice.py`, `swarm_lm/seed_node.py`, `swarm_lm/client.py`):
+  - Replaced floating-point Gaussian masking with exact uniform modular arithmetic in $\mathbb{Z}_{2^{64}}$ (`os.urandom` over all $2^{64}$ ring elements, scale $2^{16}$), giving strictly **0 bits of mutual information** for any strict subset of $< k$ shares (Shannon perfect secrecy under the non-colluding peers assumption).
+  - Seed nodes execute `/forward_linear` shares in exact wrapping `int64` arithmetic instead of GPU `float16`, eliminating `FP16` rounding amplification and catastrophic cancellation.
+  - Added `weight_quant` propagation (`SeedRegistration`, `HopInfo`) and `group_peers_by_quant()` so Secret Sharing never mixes incompatible weight formats (e.g. `NF4` + `FP16`) across shares of the same tensor.
+  - Share Spot-Check on $\mathbb{Z}_{2^{64}}$ shares now verifies **bit-for-bit equality** (`torch.equal`), catching even a 1-bit sabotage deterministically.
+- **Honest threat-model note**:
+  - `Fast (Edge 2..N)` protects entry/exit boundary layers against direct embedding/logit inversion with low latency, while middle layers run on a single peer (not protected against middle-layer activation inversion).
+  - `Full (All 2..N)` applies $\mathbb{Z}_{2^{64}}$ Secret Sharing to every layer (higher network latency).
+  - Secret Sharing protects against any $< k$ peers; if all $k$ selected peers collude (e.g. an attacker renting servers across distinct `/24` subnets), they can reconstruct the input. For strictly confidential secrets, use local mode or a trusted private room.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added
