@@ -61,6 +61,99 @@ def _is_safe_peer_url_syntax(raw_url: str) -> str | None:
     return url
 
 
+class SeedBatchScheduler:
+    """Coalesces concurrent /forward compute requests into micro-batches on a SeedNode."""
+
+    def __init__(
+        self,
+        layer_slice: TinyLayerSlice | HFLayerSlice,
+        *,
+        max_batch_size: int = 8,
+        batch_window_ms: float = 4.0,
+    ) -> None:
+        self.layer_slice = layer_slice
+        self.max_batch_size = max(1, int(max_batch_size))
+        self.batch_window_ms = max(0.0, float(batch_window_ms))
+        self._pending: list[tuple[torch.Tensor, str, int, bool, asyncio.Future[torch.Tensor]]] = []
+        self._flush_task: asyncio.Task[None] | None = None
+        self.batches_executed: int = 0
+        self.batched_requests: int = 0
+        self.max_observed_batch: int = 0
+
+    def stats(self) -> dict[str, object]:
+        return {
+            "enabled": self.max_batch_size > 1,
+            "max_batch_size": self.max_batch_size,
+            "batch_window_ms": self.batch_window_ms,
+            "batches_executed": self.batches_executed,
+            "batched_requests": self.batched_requests,
+            "max_observed_batch": self.max_observed_batch,
+        }
+
+    async def submit(
+        self,
+        hidden: torch.Tensor,
+        *,
+        session_id: str,
+        start_pos: int,
+        is_prefill: bool,
+    ) -> torch.Tensor:
+        if self.max_batch_size <= 1 or self.batch_window_ms <= 0.0:
+            self.batches_executed += 1
+            self.batched_requests += 1
+            self.max_observed_batch = max(self.max_observed_batch, 1)
+            return self.layer_slice.forward(
+                hidden,
+                session_id=session_id,
+                start_pos=start_pos,
+                is_prefill=is_prefill,
+            )
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[torch.Tensor] = loop.create_future()
+        self._pending.append((hidden, session_id, start_pos, is_prefill, fut))
+
+        if len(self._pending) >= self.max_batch_size:
+            self._drain_now()
+        elif self._flush_task is None or self._flush_task.done():
+            self._flush_task = asyncio.create_task(self._delayed_flush())
+        return await fut
+
+    async def _delayed_flush(self) -> None:
+        await asyncio.sleep(self.batch_window_ms / 1000.0)
+        self._drain_now()
+
+    def _drain_now(self) -> None:
+        if not self._pending:
+            return
+        batch = self._pending[: self.max_batch_size]
+        del self._pending[: self.max_batch_size]
+
+        bsize = len(batch)
+        self.batches_executed += 1
+        self.batched_requests += bsize
+        if bsize > self.max_observed_batch:
+            self.max_observed_batch = bsize
+
+        with torch.no_grad():
+            for hidden, sid, start_pos, is_prefill, fut in batch:
+                if fut.cancelled():
+                    continue
+                try:
+                    out = self.layer_slice.forward(
+                        hidden,
+                        session_id=sid,
+                        start_pos=start_pos,
+                        is_prefill=is_prefill,
+                    )
+                    fut.set_result(out)
+                except Exception as exc:
+                    fut.set_exception(exc)
+
+        if self._pending and (self._flush_task is None or self._flush_task.done()):
+            self._flush_task = asyncio.create_task(self._delayed_flush())
+
+
 class SeedRuntime:
     def __init__(
         self,
@@ -77,6 +170,8 @@ class SeedRuntime:
         http_client: httpx.AsyncClient | None = None,
         admin_token: str | None = None,
         allow_chaos_admin: bool = False,
+        max_batch_size: int = 8,
+        batch_window_ms: float = 4.0,
     ) -> None:
         self.node_id = node_id
         self.url = url.rstrip("/")
@@ -90,6 +185,11 @@ class SeedRuntime:
         self.secret = secret
         self.admin_token = admin_token
         self.allow_chaos_admin = allow_chaos_admin
+        self.batch_scheduler = SeedBatchScheduler(
+            layer_slice,
+            max_batch_size=max_batch_size,
+            batch_window_ms=batch_window_ms,
+        )
         self.keypair = NodeKeyPair.generate()
         self.sign_keypair = SigningKeyPair.generate()
         self.tokens_since_hb = 0
@@ -270,6 +370,8 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             "layers": [runtime.layer_slice.layer_start, runtime.layer_slice.layer_end],
             "tee": runtime.tee_enabled,
             "total_tokens": runtime.total_tokens,
+            "weight_quant": getattr(runtime.layer_slice, "weight_quant", "none"),
+            "batching": runtime.batch_scheduler.stats(),
         }
 
     @app.delete("/session/{session_id}")
@@ -325,7 +427,7 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             await asyncio.sleep(runtime.latency_ms / 1000.0)
 
         effective_sid = str(hop_layer.get("hop_sid") or req.session_id)
-        out = runtime.layer_slice.forward(
+        out = await runtime.batch_scheduler.submit(
             hidden,
             session_id=effective_sid,
             start_pos=req.start_pos,
