@@ -780,7 +780,7 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.7"
+        data["version"] = "1.0.8"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
@@ -806,12 +806,26 @@ def create_ui_app(
             "meta-llama": "meta",
             "mistralai": "mistral",
             "huggingfacetb": "huggingface",
+            "huggingfaceh4": "huggingface",
             "stabilityai": "stability",
-            "black-forest-labs": "flux",
+            "black-forest-labs": "bfl",
             "moonshotai": "kimi",
-            "zai-org": "zhipu",
+            "zai-org": "zai",
             "thudm": "zhipu",
             "01-ai": "yi",
+            "ibm-granite": "ibm",
+            "tiiuae": "tii",
+            "ai21labs": "ai21",
+            "cohereforai": "cohere",
+            "coherelabs": "cohere",
+            "liquidai": "liquid",
+            "comfy-org": "comfyui",
+            "xai-org": "xai",
+            "baichuan-inc": "baichuan",
+            "stepfun-ai": "stepfun",
+            "minimaxai": "minimax",
+            "bytedance-seed": "bytedance",
+            "mlx-community": "apple",
         }
         lookup_keys = [key]
         if key in alias_map:

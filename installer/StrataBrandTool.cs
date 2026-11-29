@@ -9,8 +9,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyCompany("Strata Contributors")]
 [assembly: AssemblyProduct("Strata")]
 [assembly: AssemblyCopyright("Copyright (c) Strata Contributors")]
-[assembly: AssemblyVersion("1.0.7.0")]
-[assembly: AssemblyFileVersion("1.0.7.0")]
+[assembly: AssemblyVersion("1.0.8.0")]
+[assembly: AssemblyFileVersion("1.0.8.0")]
 
 namespace StrataBrandTool
 {

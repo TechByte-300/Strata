@@ -926,7 +926,7 @@ document.getElementById("btn-confirm-ok").addEventListener("click", async () => 
 });
 
 // ============================================================
-// OFFICIAL AI BRAND SVG LOGOS (Lobe Icons / AI Stats style) + HF Avatar Fallback
+// OFFICIAL AI BRAND SVG LOGOS (64 companies & model families) + HF Avatar Fallback
 // ============================================================
 
 function getModelLogoSrc(modelName) {
@@ -943,11 +943,12 @@ function getModelLogoSrc(modelName) {
   if (repoPart.includes("deepseek") || ownerLow === "deepseek-ai") return "/static/logos/deepseek.svg";
   if (repoPart.includes("nemotron")) return "/static/logos/nvidia.svg";
   if (repoPart.includes("llama") || ownerLow === "meta-llama") return "/static/logos/meta.svg";
-  if (repoPart.includes("mistral") || repoPart.includes("mixtral") || repoPart.includes("codestral") || repoPart.includes("pixtral") || repoPart.includes("ministral") || ownerLow === "mistralai") {
+  if (repoPart.includes("mistral") || repoPart.includes("mixtral") || repoPart.includes("codestral") || repoPart.includes("pixtral") || repoPart.includes("ministral") || repoPart.includes("devstral") || ownerLow === "mistralai") {
     return "/static/logos/mistral.svg";
   }
   if (/\bphi[-_0-9]/.test(repoPart) || ownerLow === "microsoft") return "/static/logos/microsoft.svg";
-  if (repoPart.includes("flux") || ownerLow === "black-forest-labs") return "/static/logos/flux.svg";
+  if (repoPart.includes("flux")) return "/static/logos/flux.svg";
+  if (ownerLow === "black-forest-labs") return "/static/logos/bfl.svg";
   if (repoPart.includes("stable-diffusion") || repoPart.includes("sdxl") || repoPart.includes("sd3") || repoPart.includes("sd-turbo") || ownerLow === "stabilityai") {
     return "/static/logos/stability.svg";
   }
@@ -957,15 +958,52 @@ function getModelLogoSrc(modelName) {
   if (repoPart.includes("gpt") || repoPart.includes("whisper") || ownerLow === "openai") return "/static/logos/openai.svg";
   if (repoPart.includes("claude")) return "/static/logos/claude.svg";
   if (ownerLow === "anthropic") return "/static/logos/anthropic.svg";
-  if (repoPart.includes("grok") || ownerLow === "xai-org") return "/static/logos/grok.svg";
-  if (repoPart.includes("command") || repoPart.includes("aya") || ownerLow.includes("cohere")) return "/static/logos/cohere.svg";
-  if (repoPart.includes("kimi") || ownerLow.includes("moonshot")) return "/static/logos/kimi.svg";
-  if (repoPart.includes("glm") || repoPart.includes("cogvlm") || ownerLow === "thudm" || ownerLow === "zai-org") return "/static/logos/zhipu.svg";
+  if (repoPart.includes("grok")) return "/static/logos/grok.svg";
+  if (ownerLow === "xai-org") return "/static/logos/xai.svg";
+  if (repoPart.includes("aya")) return "/static/logos/aya.svg";
+  if (repoPart.includes("command") || ownerLow.includes("cohere")) return "/static/logos/cohere.svg";
+  if (repoPart.includes("kimi")) return "/static/logos/kimi.svg";
+  if (ownerLow.includes("moonshot")) return "/static/logos/moonshot.svg";
+  if (repoPart.includes("chatglm") || repoPart.includes("glm-") || repoPart.includes("glm4") || repoPart.includes("cogvlm")) {
+    return "/static/logos/chatglm.svg";
+  }
+  if (ownerLow === "zai-org") return "/static/logos/zai.svg";
+  if (ownerLow === "thudm" || ownerLow.includes("zhipu")) return "/static/logos/zhipu.svg";
   if (repoPart.includes("minimax") || ownerLow.includes("minimax")) return "/static/logos/minimax.svg";
-  if (repoPart.includes("internlm") || repoPart.includes("internvl")) return "/static/logos/internlm.svg";
-  if (repoPart.includes("baichuan")) return "/static/logos/baichuan.svg";
+  if (repoPart.includes("internlm") || repoPart.includes("internvl") || ownerLow.includes("internlm")) return "/static/logos/internlm.svg";
+  if (repoPart.includes("baichuan") || ownerLow.includes("baichuan")) return "/static/logos/baichuan.svg";
   if (repoPart.includes("step-") || ownerLow.includes("stepfun")) return "/static/logos/stepfun.svg";
   if (/\byi[-_0-9]/.test(repoPart) || ownerLow === "01-ai") return "/static/logos/yi.svg";
+  if (repoPart.includes("hunyuan") || ownerLow === "tencent") return "/static/logos/hunyuan.svg";
+  if (repoPart.includes("doubao") || repoPart.includes("seed-") || ownerLow.includes("bytedance")) return "/static/logos/bytedance.svg";
+  if (repoPart.includes("ernie") || repoPart.includes("wenxin") || ownerLow.includes("baidu")) return "/static/logos/baidu.svg";
+  if (repoPart.includes("pangu") || ownerLow.includes("huawei")) return "/static/logos/huawei.svg";
+  if (repoPart.includes("granite") || ownerLow.includes("ibm")) return "/static/logos/ibm.svg";
+  if (repoPart.includes("openelm") || repoPart.includes("fastvlm") || ownerLow === "apple" || ownerLow === "mlx-community") return "/static/logos/apple.svg";
+  if (repoPart.includes("nova")) return "/static/logos/nova.svg";
+  if (ownerLow.includes("amazon") || ownerLow === "aws") return "/static/logos/aws.svg";
+  if (repoPart.includes("jamba") || ownerLow.includes("ai21")) return "/static/logos/ai21.svg";
+  if (repoPart.includes("solar") || ownerLow.includes("upstage")) return "/static/logos/upstage.svg";
+  if (repoPart.includes("lfm") || ownerLow.includes("liquid")) return "/static/logos/liquid.svg";
+  if (repoPart.includes("reka") || ownerLow.includes("reka")) return "/static/logos/reka.svg";
+  if (repoPart.includes("falcon") || ownerLow.includes("tiiuae")) return "/static/logos/tii.svg";
+  if (repoPart.includes("arctic") || ownerLow.includes("snowflake")) return "/static/logos/snowflake.svg";
+  if (repoPart.includes("skywork") || ownerLow.includes("skywork")) return "/static/logos/skywork.svg";
+  if (repoPart.includes("spark") || ownerLow.includes("iflytek")) return "/static/logos/spark.svg";
+  if (repoPart.includes("sensenova") || ownerLow.includes("sensetime")) return "/static/logos/sensenova.svg";
+  if (repoPart.includes("sonar") || ownerLow.includes("perplexity")) return "/static/logos/perplexity.svg";
+  if (ownerLow.includes("inflection")) return "/static/logos/inflection.svg";
+  if (ownerLow.includes("deepmind")) return "/static/logos/deepmind.svg";
+  if (ownerLow.includes("azure")) return "/static/logos/azure.svg";
+  if (ownerLow.includes("groq")) return "/static/logos/groq.svg";
+  if (ownerLow.includes("together")) return "/static/logos/together.svg";
+  if (ownerLow.includes("fireworks")) return "/static/logos/fireworks.svg";
+  if (ownerLow.includes("cerebras")) return "/static/logos/cerebras.svg";
+  if (ownerLow.includes("sambanova")) return "/static/logos/sambanova.svg";
+  if (ownerLow === "unsloth") return "/static/logos/unsloth.svg";
+  if (ownerLow === "comfy-org" || ownerLow.includes("comfy")) return "/static/logos/comfyui.svg";
+  if (ownerLow.includes("ollama")) return "/static/logos/ollama.svg";
+  if (ownerLow.includes("openrouter")) return "/static/logos/openrouter.svg";
   if (ownerLow === "nvidia") return "/static/logos/nvidia.svg";
   if (ownerLow === "google") return "/static/logos/google.svg";
   if (ownerLow.includes("alibaba")) return "/static/logos/alibaba.svg";
