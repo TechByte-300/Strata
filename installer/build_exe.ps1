@@ -5,7 +5,7 @@
 #>
 
 param(
-    [string]$Version = "1.0.4",
+    [string]$Version = "1.0.5",
     [switch]$Sigstore
 )
 
@@ -37,6 +37,7 @@ Get-ChildItem -Path $dstPkg -Recurse -Directory -Filter "__pycache__" | Remove-I
 $dstInst = Join-Path $stageDir "installer"
 New-Item -ItemType Directory -Path $dstInst -Force | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "install_strata.ps1") $dstInst
+Copy-Item (Join-Path $PSScriptRoot "StrataBrandTool.cs") $dstInst
 
 $payloadZip = Join-Path $distDir "strata_payload.zip"
 if (Test-Path $payloadZip) { Remove-Item $payloadZip -Force }

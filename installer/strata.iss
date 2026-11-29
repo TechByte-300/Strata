@@ -2,7 +2,7 @@
 ; Build with: iscc.exe installer\strata.iss
 
 #define MyAppName "Strata"
-#define MyAppVersion "1.0.4"
+#define MyAppVersion "1.0.5"
 #define MyAppPublisher "Strata Contributors"
 #define MyAppURL "https://github.com/TechByte-300/Strata"
 
@@ -40,6 +40,7 @@ Source: "..\EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\swarm_lm\*"; DestDir: "{app}\swarm_lm"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "install_strata.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
+Source: "StrataBrandTool.cs"; DestDir: "{app}\installer"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\.venv\Scripts\Strata.exe"; Parameters: "run_swarm.py --mode real --dtype float16 --desktop"; WorkingDir: "{app}"; IconFilename: "{app}\swarm_lm\ui\static\strata-icon.ico"

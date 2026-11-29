@@ -111,6 +111,7 @@ Write-Host "[2/3] Creating native Strata.exe launcher & shortcuts..." -Foregroun
 $venvScripts = Join-Path $InstallDir ".venv\Scripts"
 $pyvenvCfg = Join-Path $InstallDir ".venv\pyvenv.cfg"
 $strataExe = Join-Path $venvScripts "Strata.exe"
+$iconPath = Join-Path $InstallDir "swarm_lm\ui\static\strata-icon.ico"
 
 $baseHome = $null
 if (Test-Path $pyvenvCfg) {
@@ -122,10 +123,34 @@ if (Test-Path $pyvenvCfg) {
 
 if ($baseHome -and (Test-Path (Join-Path $baseHome "pythonw.exe"))) {
     Copy-Item (Join-Path $baseHome "pythonw.exe") $strataExe -Force
-    foreach ($dll in @("python3.dll", "python312.dll", "python313.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+    foreach ($dll in @("python3.dll", "python311.dll", "python312.dll", "python313.dll", "python314.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
         $srcDll = Join-Path $baseHome $dll
         if (Test-Path $srcDll) {
             Copy-Item $srcDll (Join-Path $venvScripts $dll) -Force
+        }
+    }
+    # Brand Strata.exe Win32 Version Info (FileDescription="Strata") & icon so Windows Task Manager shows "Strata" instead of "Python"
+    $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    $brandCs = Join-Path $InstallDir "installer\StrataBrandTool.cs"
+    if ((Test-Path $csc) -and (Test-Path $brandCs)) {
+        $brandExe = Join-Path $env:TEMP ("strata_brand_" + [Guid]::NewGuid().ToString("N") + ".exe")
+        try {
+            $cscArgs = @("/nologo", "/platform:x64", "/target:exe", "/optimize+", "/out:$brandExe")
+            if (Test-Path $iconPath) {
+                $cscArgs += "/win32icon:$iconPath"
+            }
+            $cscArgs += $brandCs
+            & $csc @cscArgs
+            if (($LASTEXITCODE -eq 0) -and (Test-Path $brandExe)) {
+                & $brandExe $strataExe
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Host "[Warn] Strata.exe PE branding exited with code $LASTEXITCODE; continuing." -ForegroundColor Yellow
+                }
+            }
+        } catch {
+            Write-Host "[Warn] Strata.exe PE branding skipped: $_" -ForegroundColor Yellow
+        } finally {
+            if (Test-Path $brandExe) { Remove-Item $brandExe -Force -ErrorAction SilentlyContinue }
         }
     }
 } else {
@@ -143,7 +168,6 @@ $launcherCmd = Join-Path $InstallDir "launch_strata.cmd"
 cd /d "%~dp0"
 start "" "$strataExe" $launchArgs
 "@ | Set-Content -Path $launcherCmd -Encoding ASCII
-$iconPath = Join-Path $InstallDir "swarm_lm\ui\static\strata-icon.ico"
 $wsh = New-Object -ComObject WScript.Shell
 
 # Start Menu shortcut (launches Strata.exe directly — no wscript, no console flash)
