@@ -229,7 +229,26 @@ async def test_model_search_and_comfyui_workflow_execution(tmp_path: Path):
     _tracker, _runtimes, _swarm_client, http_client = await build_test_swarm()
 
     def hf_mock_handler(request: httpx.Request) -> httpx.Response:
-        if "huggingface.co/api/models" in str(request.url):
+        url_str = str(request.url)
+        if "huggingface.co/api/models/google/gemma-3-4b-it" in url_str:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "google/gemma-3-4b-it",
+                    "downloads": 1200000,
+                    "likes": 5100,
+                    "pipeline_tag": "image-text-to-text",
+                    "tags": ["safetensors", "gemma3"],
+                    "safetensors": {"parameters": {"BF16": 4300000000}, "total": 4300000000},
+                    "config": {
+                        "architectures": ["Gemma3ForConditionalGeneration"],
+                        "text_config": {"num_hidden_layers": 34, "hidden_size": 2560, "max_position_embeddings": 131072},
+                    },
+                    "private": False,
+                    "gated": False,
+                },
+            )
+        if "huggingface.co/api/models" in url_str:
             return httpx.Response(
                 200,
                 json=[
@@ -274,11 +293,31 @@ async def test_model_search_and_comfyui_workflow_execution(tmp_path: Path):
             assert m_hit["layers"] == 32
             assert m_hit["context_len"] == "32K"
 
-            # 1b. Bundled real HuggingFace org avatar serves webp cleanly
+            # 1b. Bundled official AI brand SVG logo serves cleanly
             av = await ui_client.get("/api/models/avatar/nvidia")
             assert av.status_code == 200
-            assert "image/webp" in av.headers.get("content-type", "")
-            assert len(av.content) > 500
+            assert "image/svg+xml" in av.headers.get("content-type", "")
+            assert b"<svg" in av.content
+
+            # 1c. Search & inspect by full HuggingFace URL (including multimodal text_config layers!)
+            insp = (
+                await ui_client.get(
+                    "/api/models/inspect",
+                    params={"source": "https://huggingface.co/google/gemma-3-4b-it/tree/main"},
+                )
+            ).json()
+            assert insp["model"]["repo"] == "google/gemma-3-4b-it"
+            assert insp["model"]["layers"] == 34
+            assert insp["model"]["context_len"] == "128K"
+
+            url_search = (
+                await ui_client.get(
+                    "/api/models/search",
+                    params={"q": "https://huggingface.co/google/gemma-3-4b-it"},
+                )
+            ).json()
+            assert url_search["parsed_repo"] == "google/gemma-3-4b-it"
+            assert any(m["repo"] == "google/gemma-3-4b-it" for m in url_search["huggingface"])
 
             # 2. Run a real 4-node DAG: workspace_file + prompt -> text_combine -> llm_sampler -> output_preview
             wf_resp = await ui_client.post(

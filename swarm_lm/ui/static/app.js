@@ -235,6 +235,11 @@ const I18N = {
     ram_alloc_label: "RAM Allocation",
     cpu_alloc_label: "CPU Threads",
     power_limit_hint: "Share of compute contributed to P2P peers",
+    seed_map_title: "How the Model Is Split Across Peers",
+    seed_map_sub: "Your prompt stays on your PC, passes through encrypted layer blocks held by peers, and returns as the answer.",
+    legend_safe: "Backed up (2+)",
+    legend_single: "1 peer",
+    legend_missing: "Missing / offline",
   },
   ru: {
     invite: "Пригласить",
@@ -429,6 +434,11 @@ const I18N = {
     ram_alloc_label: "Выделение RAM (ОЗУ)",
     cpu_alloc_label: "Потоки CPU (Процессор)",
     power_limit_hint: "Доля вычислительной мощности для раздачи слоёв в P2P",
+    seed_map_title: "Как модель разделена между участниками (сидами)",
+    seed_map_sub: "Запрос остаётся у вас на ПК, проходит по цепочке зашифрованных блоков у участников и возвращается готовым ответом.",
+    legend_safe: "С резервом (2+)",
+    legend_single: "1 участник",
+    legend_missing: "Нет сидов / офлайн",
   },
 };
 
@@ -916,25 +926,52 @@ document.getElementById("btn-confirm-ok").addEventListener("click", async () => 
 });
 
 // ============================================================
-// REAL OFFICIAL MODEL LOGOS (Direct from HuggingFace Organizations/Users)
+// OFFICIAL AI BRAND SVG LOGOS (Lobe Icons / AI Stats style) + HF Avatar Fallback
 // ============================================================
 
 function getModelLogoSrc(modelName) {
   const raw = String(modelName || "").trim();
-  if (raw.includes("/")) {
-    const owner = raw.split("/")[0].trim();
-    if (owner) return `/api/models/avatar/${encodeURIComponent(owner)}`;
-  }
   const n = raw.toLowerCase();
-  if (n.includes("qwen")) return "/api/models/avatar/Qwen";
-  if (n.includes("deepseek")) return "/api/models/avatar/deepseek-ai";
-  if (n.includes("llama")) return "/api/models/avatar/meta-llama";
-  if (n.includes("mistral") || n.includes("mixtral")) return "/api/models/avatar/mistralai";
-  if (n.includes("gemma")) return "/api/models/avatar/google";
-  if (n.includes("phi")) return "/api/models/avatar/microsoft";
-  if (n.includes("smol")) return "/api/models/avatar/HuggingFaceTB";
-  if (n.includes("flux")) return "/api/models/avatar/black-forest-labs";
-  if (n.includes("sd") || n.includes("stable")) return "/api/models/avatar/stabilityai";
+  const repoPart = raw.includes("/") ? raw.split("/").slice(1).join("/").toLowerCase() : n;
+  const ownerPart = raw.includes("/") ? raw.split("/")[0].trim() : "";
+  const ownerLow = ownerPart.toLowerCase();
+
+  // 1. Match by actual model family first (so e.g. nvidia/Qwen3 gets Qwen logo, unsloth/Gemma-3 gets Gemma logo!)
+  if (repoPart.includes("qwen") || ownerLow === "qwen") return "/static/logos/qwen.svg";
+  if (repoPart.includes("gemma")) return "/static/logos/gemma.svg";
+  if (repoPart.includes("gemini")) return "/static/logos/gemini.svg";
+  if (repoPart.includes("deepseek") || ownerLow === "deepseek-ai") return "/static/logos/deepseek.svg";
+  if (repoPart.includes("nemotron")) return "/static/logos/nvidia.svg";
+  if (repoPart.includes("llama") || ownerLow === "meta-llama") return "/static/logos/meta.svg";
+  if (repoPart.includes("mistral") || repoPart.includes("mixtral") || repoPart.includes("codestral") || repoPart.includes("pixtral") || repoPart.includes("ministral") || ownerLow === "mistralai") {
+    return "/static/logos/mistral.svg";
+  }
+  if (/\bphi[-_0-9]/.test(repoPart) || ownerLow === "microsoft") return "/static/logos/microsoft.svg";
+  if (repoPart.includes("flux") || ownerLow === "black-forest-labs") return "/static/logos/flux.svg";
+  if (repoPart.includes("stable-diffusion") || repoPart.includes("sdxl") || repoPart.includes("sd3") || repoPart.includes("sd-turbo") || ownerLow === "stabilityai") {
+    return "/static/logos/stability.svg";
+  }
+  if (repoPart.includes("smollm") || repoPart.includes("smolvlm") || ownerLow === "huggingfacetb" || ownerLow === "huggingfaceh4") {
+    return "/static/logos/huggingface.svg";
+  }
+  if (repoPart.includes("gpt") || repoPart.includes("whisper") || ownerLow === "openai") return "/static/logos/openai.svg";
+  if (repoPart.includes("claude")) return "/static/logos/claude.svg";
+  if (ownerLow === "anthropic") return "/static/logos/anthropic.svg";
+  if (repoPart.includes("grok") || ownerLow === "xai-org") return "/static/logos/grok.svg";
+  if (repoPart.includes("command") || repoPart.includes("aya") || ownerLow.includes("cohere")) return "/static/logos/cohere.svg";
+  if (repoPart.includes("kimi") || ownerLow.includes("moonshot")) return "/static/logos/kimi.svg";
+  if (repoPart.includes("glm") || repoPart.includes("cogvlm") || ownerLow === "thudm" || ownerLow === "zai-org") return "/static/logos/zhipu.svg";
+  if (repoPart.includes("minimax") || ownerLow.includes("minimax")) return "/static/logos/minimax.svg";
+  if (repoPart.includes("internlm") || repoPart.includes("internvl")) return "/static/logos/internlm.svg";
+  if (repoPart.includes("baichuan")) return "/static/logos/baichuan.svg";
+  if (repoPart.includes("step-") || ownerLow.includes("stepfun")) return "/static/logos/stepfun.svg";
+  if (/\byi[-_0-9]/.test(repoPart) || ownerLow === "01-ai") return "/static/logos/yi.svg";
+  if (ownerLow === "nvidia") return "/static/logos/nvidia.svg";
+  if (ownerLow === "google") return "/static/logos/google.svg";
+  if (ownerLow.includes("alibaba")) return "/static/logos/alibaba.svg";
+
+  // 2. Fallback to live HuggingFace organization/user avatar
+  if (ownerPart) return `/api/models/avatar/${encodeURIComponent(ownerPart)}`;
   return "/static/strata-icon.svg";
 }
 
@@ -1457,10 +1494,10 @@ async function searchModelsHub(query) {
   const hfGrid = document.getElementById("model-hf-grid");
   const hfHead = document.getElementById("model-hf-heading");
   if (hfHead) hfHead.classList.remove("hidden");
-  if (hfGrid) hfGrid.innerHTML = `<div class="muted" style="padding:10px 0;">${isRu() ? "Ищу safetensors-модели на HuggingFace..." : "Searching HuggingFace safetensors models..."}</div>`;
+  if (hfGrid) hfGrid.innerHTML = `<div class="muted" style="padding:10px 0;">${isRu() ? "Ищу модели на HuggingFace Hub..." : "Searching HuggingFace Hub..."}</div>`;
 
   try {
-    const resp = await fetch(`/api/models/search?q=${encodeURIComponent(activeModelSearchQuery)}`);
+    const resp = await fetch(`/api/models/search?q=${encodeURIComponent(activeModelSearchQuery)}&limit=30`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const curated = data.curated || [];
@@ -1472,8 +1509,7 @@ async function searchModelsHub(query) {
 
     renderModelCardsInto(grid, curated);
 
-    // If user typed an exact owner/repo not in results, offer a direct load card
-    const exactRepo = activeModelSearchQuery.includes("/") ? activeModelSearchQuery : null;
+    const exactRepo = data.parsed_repo || (activeModelSearchQuery.includes("/") && !activeModelSearchQuery.includes(" ") ? activeModelSearchQuery : null);
     const existsInLists =
       exactRepo &&
       ([...curated, ...modelHfResults].some((m) => m.repo.toLowerCase() === exactRepo.toLowerCase()));
@@ -1484,7 +1520,7 @@ async function searchModelsHub(query) {
             repo: exactRepo,
             title: exactRepo.split("/").pop(),
             params: "Custom",
-            size_hint: "safetensors",
+            size_hint: "HuggingFace",
             layers: 0,
             tags: ["HuggingFace"],
             desc_en: "Load this exact HuggingFace repository directly.",
@@ -1622,8 +1658,22 @@ function renderModelCatalog() {
   }
 }
 
+let modelSearchDebounce = null;
+document.getElementById("inp-model-search")?.addEventListener("input", (e) => {
+  const val = e.target.value || "";
+  clearTimeout(modelSearchDebounce);
+  if (!val.trim()) {
+    searchModelsHub("");
+    return;
+  }
+  modelSearchDebounce = setTimeout(() => {
+    searchModelsHub(val);
+  }, 380);
+});
+
 document.getElementById("form-model-search")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  clearTimeout(modelSearchDebounce);
   const q = document.getElementById("inp-model-search")?.value || "";
   await searchModelsHub(q);
 });
@@ -1729,13 +1779,200 @@ document.getElementById("form-add-server").addEventListener("submit", async (e) 
   }
 });
 
-document.getElementById("btn-open-announce-modal").addEventListener("click", () => openModal("modal-announce"));
+// ============================================================
+// SMART LAUNCH MODEL MODAL (HF Links + Live Autocomplete Search)
+// ============================================================
+
+let launchSearchTimer = null;
+let launchSearchSeq = 0;
+let launchSelectedModel = null;
+
+function parseHfRepoClient(raw) {
+  const s = String(raw || "").trim();
+  const m = s.match(/^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf\.co)\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:[/?#].*)?$/i);
+  if (m) return m[1].replace(/\/+$/, "");
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s)) return s;
+  return null;
+}
+
+function renderLaunchSelectedPreview(model) {
+  const box = document.getElementById("launch-selected-preview");
+  if (!box) return;
+  if (!model) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const bits = [
+    model.weights_human || model.size_hint,
+    model.params,
+    model.layers ? `${model.layers} ${t("layers_word")}` : "",
+    model.vram_hint && model.vram_hint !== "—" ? `RAM/VRAM ${model.vram_hint}` : "",
+  ].filter(Boolean);
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+      ${getModelLogoHtml(model.repo, 36)}
+      <div style="min-width:0;flex:1;">
+        <div class="launch-sug-title truncate">${escapeHtml(model.title || model.repo.split("/").pop())}</div>
+        <div class="launch-sug-sub mono truncate">${escapeHtml(model.repo)}</div>
+        <div class="muted mono" style="font-size:10.5px;margin-top:2px;">${escapeHtml(bits.join(" · "))}</div>
+      </div>
+    </div>
+    <span class="badge accent">${escapeHtml(model.precision || "HF")}</span>
+  `;
+  box.classList.remove("hidden");
+}
+
+function applySelectedLaunchModel(model) {
+  launchSelectedModel = model;
+  const inp = document.getElementById("inp-model-name");
+  const archInp = document.getElementById("inp-model-arch");
+  const layersInp = document.getElementById("inp-model-layers");
+  if (inp && model.repo) inp.value = model.repo;
+  if (archInp && model.arch) archInp.value = model.arch;
+  if (layersInp && model.layers && Number(model.layers) > 0) layersInp.value = Number(model.layers);
+  renderLaunchSelectedPreview(model);
+  document.getElementById("launch-suggestions")?.classList.add("hidden");
+}
+
+async function inspectLaunchModelRepo(source) {
+  const repo = parseHfRepoClient(source);
+  if (!repo) return;
+  try {
+    const resp = await fetch(`/api/models/inspect?source=${encodeURIComponent(source)}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data.model) {
+      applySelectedLaunchModel(data.model);
+    }
+  } catch (_) {}
+}
+
+async function runLaunchLiveSearch(query) {
+  const sugBox = document.getElementById("launch-suggestions");
+  if (!sugBox) return;
+  const clean = String(query || "").trim();
+  if (!clean) {
+    sugBox.classList.add("hidden");
+    sugBox.innerHTML = "";
+    return;
+  }
+
+  const seq = ++launchSearchSeq;
+  sugBox.classList.remove("hidden");
+  sugBox.innerHTML = `<div class="muted" style="padding:8px 10px;font-size:12px;">${isRu() ? "Ищу на HuggingFace..." : "Searching HuggingFace..."}</div>`;
+
+  // If user pasted a direct HuggingFace URL, inspect it right away
+  const isUrl = /^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf\.co)\//i.test(clean);
+  if (isUrl) {
+    await inspectLaunchModelRepo(clean);
+  }
+
+  try {
+    const resp = await fetch(`/api/models/search?q=${encodeURIComponent(clean)}&limit=10`);
+    if (seq !== launchSearchSeq) return;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const combined = [...(data.curated || []), ...(data.huggingface || [])];
+    const seen = new Set();
+    const unique = combined.filter((m) => {
+      const k = (m.repo || "").toLowerCase();
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0, 10);
+
+    if (!unique.length) {
+      sugBox.innerHTML = `<div class="muted" style="padding:8px 10px;font-size:12px;">${isRu() ? "Ничего не найдено. Вставьте ссылку https://huggingface.co/owner/repo." : "No matches found. Paste a full https://huggingface.co/owner/repo link."}</div>`;
+      return;
+    }
+
+    sugBox.innerHTML = unique
+      .map((m, idx) => {
+        const w = m.weights_human || m.size_hint || "";
+        const l = m.layers ? `${m.layers}L` : "";
+        return `
+          <button type="button" class="launch-sug-item" data-launch-sug="${idx}">
+            <div class="launch-sug-left">
+              ${getModelLogoHtml(m.repo, 30)}
+              <div style="min-width:0;flex:1;">
+                <div class="launch-sug-title truncate">${escapeHtml(m.title || m.repo.split("/").pop())}</div>
+                <div class="launch-sug-sub mono truncate">${escapeHtml(m.repo)}</div>
+              </div>
+            </div>
+            <div class="launch-sug-meta">
+              ${w ? `<span class="badge">${escapeHtml(w)}</span>` : ""}
+              ${l ? `<span class="badge">${escapeHtml(l)}</span>` : ""}
+            </div>
+          </button>`;
+      })
+      .join("");
+
+    sugBox.querySelectorAll("[data-launch-sug]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const chosen = unique[Number(btn.dataset.launchSug)];
+        if (!chosen) return;
+        applySelectedLaunchModel(chosen);
+        if (!chosen.layers || !chosen.arch) {
+          await inspectLaunchModelRepo(chosen.repo);
+        }
+      });
+    });
+  } catch (err) {
+    if (seq !== launchSearchSeq) return;
+    sugBox.innerHTML = `<div class="muted" style="padding:8px 10px;font-size:12px;">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("btn-open-announce-modal").addEventListener("click", () => {
+  launchSelectedModel = null;
+  renderLaunchSelectedPreview(null);
+  document.getElementById("launch-suggestions")?.classList.add("hidden");
+  openModal("modal-announce");
+  setTimeout(() => document.getElementById("inp-model-name")?.focus(), 40);
+});
+
+document.getElementById("inp-model-name")?.addEventListener("input", (e) => {
+  const val = e.target.value || "";
+  clearTimeout(launchSearchTimer);
+  launchSearchTimer = setTimeout(() => runLaunchLiveSearch(val), 260);
+});
+
+document.getElementById("inp-model-name")?.addEventListener("focus", (e) => {
+  const val = (e.target.value || "").trim();
+  const sugBox = document.getElementById("launch-suggestions");
+  if (val && sugBox && sugBox.innerHTML.trim()) {
+    sugBox.classList.remove("hidden");
+  }
+});
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".launch-search-wrap")) {
+    document.getElementById("launch-suggestions")?.classList.add("hidden");
+  }
+});
+
+document.getElementById("btn-launch-load-now")?.addEventListener("click", async () => {
+  const raw = document.getElementById("inp-model-name")?.value || "";
+  const repo = parseHfRepoClient(raw) || launchSelectedModel?.repo || raw.trim();
+  if (!repo || !repo.includes("/")) {
+    showToast(isRu() ? "Выберите модель из списка или вставьте ссылку HuggingFace" : "Pick a model from suggestions or paste a HuggingFace link");
+    return;
+  }
+  closeModal("modal-announce");
+  await triggerLoadModel(repo);
+});
+
 document.getElementById("form-announce").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const raw = document.getElementById("inp-model-name").value.trim();
+  const cleanName = parseHfRepoClient(raw) || launchSelectedModel?.repo || raw;
   const payload = {
-    name: document.getElementById("inp-model-name").value.trim(),
-    architecture: document.getElementById("inp-model-arch").value.trim(),
-    num_layers: parseInt(document.getElementById("inp-model-layers").value, 10) || 28,
+    name: cleanName,
+    architecture: document.getElementById("inp-model-arch").value.trim() || launchSelectedModel?.arch || "CausalLM",
+    num_layers: parseInt(document.getElementById("inp-model-layers").value, 10) || launchSelectedModel?.layers || 28,
+    hidden_size: launchSelectedModel?.hidden_size || 896,
+    vocab_size: launchSelectedModel?.vocab_size || 151936,
     host_label: document.getElementById("inp-model-host").value.trim() || appSettings.nickname || "@you",
   };
   try {
@@ -2894,6 +3131,124 @@ document.querySelectorAll(".suggestion-btn").forEach((btn) => {
 // NODE MANAGEMENT, CACHE & POLLING
 // ============================================================
 
+function formatUptimeHuman(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return `${s}${isRu() ? "с" : "s"}`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return `${m}${isRu() ? "м" : "m"} ${remS}${isRu() ? "с" : "s"}`;
+  const h = Math.floor(m / 60);
+  return `${h}${isRu() ? "ч" : "h"} ${m % 60}${isRu() ? "м" : "m"}`;
+}
+
+let highlightedSeedSpan = null;
+
+function renderSeedPipelineMap(data) {
+  const wrap = document.getElementById("seed-pipeline-map");
+  if (!wrap) return;
+  const seeds = data.seeds || [];
+  const activeModel = data.active_model || (data.models || [])[0]?.manifest || null;
+  const totalLayers = Math.max(
+    Number(activeModel?.num_layers || 0),
+    seeds.reduce((mx, s) => Math.max(mx, Number(s.layer_end || 0)), 0)
+  );
+
+  if (!seeds.length && totalLayers === 0) {
+    wrap.innerHTML = `
+      <div class="empty-lobby-card" style="width:100%;padding:20px;">
+        <div class="empty-title" style="font-size:14px;">${isRu() ? "Модель ещё не запущена" : "No model running yet"}</div>
+        <p class="subtitle">${isRu()
+          ? "Когда вы загрузите модель во вкладке «Модели», здесь наглядно отобразится цепочка её частей (слоёв) и все раздающие участники."
+          : "Once you load a model in the Models tab, this map will show each model slice and every peer serving it."}</p>
+      </div>`;
+    return;
+  }
+
+  // Group seeds into contiguous visual blocks across [0..totalLayers)
+  const boundarySet = new Set([0, totalLayers]);
+  seeds.forEach((s) => {
+    boundarySet.add(Math.max(0, Number(s.layer_start || 0)));
+    boundarySet.add(Math.min(totalLayers, Number(s.layer_end || 0)));
+  });
+  const cuts = Array.from(boundarySet).filter((x) => x >= 0 && x <= totalLayers).sort((a, b) => a - b);
+
+  const blocks = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const start = cuts[i];
+    const end = cuts[i + 1];
+    if (end <= start) continue;
+    const holders = seeds.filter((s) => Number(s.layer_start) <= start && Number(s.layer_end) >= end);
+    const aliveHolders = holders.filter((s) => s.alive && !s.banned);
+    blocks.push({ start, end, holders, aliveHolders });
+  }
+
+  const entryHtml = `
+    <div class="pipe-endpoint">
+      <div class="pipe-endpoint-icon">PC</div>
+      <div class="pipe-endpoint-title">${isRu() ? "Ваш ПК" : "Your PC"}</div>
+      <div class="pipe-endpoint-sub">${isRu() ? "Запрос и шифрование" : "Prompt & Encrypt"}</div>
+    </div>`;
+
+  const exitHtml = `
+    <div class="pipe-endpoint">
+      <div class="pipe-endpoint-icon">AI</div>
+      <div class="pipe-endpoint-title">${isRu() ? "Ваш ПК" : "Your PC"}</div>
+      <div class="pipe-endpoint-sub">${isRu() ? "Готовый ответ" : "Final Answer"}</div>
+    </div>`;
+
+  const stagesHtml = blocks
+    .map((blk, idx) => {
+      const aliveCount = blk.aliveHolders.length;
+      const stateCls = aliveCount >= 2 ? "safe" : aliveCount === 1 ? "single" : "missing";
+      const footText =
+        aliveCount >= 2
+          ? (isRu() ? `Защищён резервом · ${aliveCount} онлайн` : `Backed up · ${aliveCount} online`)
+          : aliveCount === 1
+          ? (isRu() ? "Работает · нужен резерв" : "Active · no backup yet")
+          : (isRu() ? "Нет сидов — часть пуста" : "No peers — slice missing");
+
+      const peersHtml = blk.holders.length
+        ? blk.holders
+            .map((s) => {
+              const online = s.alive && !s.banned;
+              const isBackup = s.node_id.toLowerCase().includes("backup");
+              return `
+                <div class="pipe-peer-pill ${online ? "" : "offline"}">
+                  <span class="pipe-peer-left">
+                    <span class="tab-dot ${online ? "online" : ""}"></span>
+                    <span class="truncate mono">${escapeHtml(s.node_id)}</span>
+                  </span>
+                  <span class="muted mono" style="font-size:10px;flex-shrink:0;">${isBackup ? (isRu() ? "резерв" : "backup") : `${s.latency_ms}${t("ms_unit")}`}</span>
+                </div>`;
+            })
+            .join("")
+        : `<div class="muted" style="font-size:11px;padding:6px 2px;">${isRu() ? "Никто не держит эти слои" : "Nobody is holding these layers"}</div>`;
+
+      const spanKey = `${blk.start}-${blk.end}`;
+      return `
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-stage ${stateCls}" data-pipe-span="${spanKey}" title="${isRu() ? "Нажмите, чтобы подсветить эти узлы в таблице" : "Click to highlight matching peers below"}">
+          <div class="pipe-stage-head">
+            <span class="pipe-stage-title">${isRu() ? `Часть ${idx + 1}` : `Block ${idx + 1}`}</span>
+            <span class="pipe-stage-layers mono">${isRu() ? "Слои" : "Layers"} ${blk.start}–${blk.end - 1}</span>
+          </div>
+          <div class="pipe-stage-peers">${peersHtml}</div>
+          <div class="pipe-stage-foot">${escapeHtml(footText)}</div>
+        </div>`;
+    })
+    .join("");
+
+  wrap.innerHTML = `${entryHtml}${stagesHtml}<div class="pipe-arrow">→</div>${exitHtml}`;
+
+  wrap.querySelectorAll("[data-pipe-span]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const key = card.dataset.pipeSpan;
+      highlightedSeedSpan = highlightedSeedSpan === key ? null : key;
+      if (lastStatus) renderNodeTable(lastStatus);
+    });
+  });
+}
+
 function renderNodeTable(data) {
   const seeds = data.seeds || [];
   const aliveCount = seeds.filter((s) => s.alive).length;
@@ -2904,6 +3259,8 @@ function renderNodeTable(data) {
   document.getElementById("node-sum-credits").textContent = `${Math.round(totalCredits)} ${t("cr_unit")}`;
   document.getElementById("node-sum-audits").textContent = String((data.audit_log || []).length);
 
+  renderSeedPipelineMap(data);
+
   // Show Resume button if all local seeds are offline
   const btnResume = document.getElementById("btn-resume-node");
   const btnLeave = document.getElementById("btn-leave-node");
@@ -2913,22 +3270,62 @@ function renderNodeTable(data) {
     btnLeave.classList.toggle("hidden", allOff);
   }
 
+  const activeModel = data.active_model || (data.models || [])[0]?.manifest || null;
+  const totalLayers = Math.max(
+    1,
+    Number(activeModel?.num_layers || 0),
+    seeds.reduce((mx, s) => Math.max(mx, Number(s.layer_end || 0)), 0)
+  );
+
   const tbody = document.getElementById("seeds-tbody");
   tbody.innerHTML = "";
-  seeds.forEach((s) => {
-    const tr = document.createElement("tr");
-    const statusText = s.banned ? t("banned") : s.alive ? t("online") : t("offline");
-    const statusCls = s.banned || !s.alive ? "status-bad" : "status-ok";
-    tr.innerHTML = `
-      <td><strong>${escapeHtml(s.node_id)}</strong>${s.tee_enabled ? ' <span class="badge">TEE</span>' : ""}</td>
-      <td class="mono">[${s.layer_start}..${s.layer_end})</td>
-      <td class="mono">${s.latency_ms} ${t("ms_unit")}</td>
-      <td class="mono">${Math.floor(s.uptime_sec)}s (${s.uptime_multiplier}x)</td>
-      <td class="mono">${s.credits} ${t("cr_unit")}</td>
-      <td class="${statusCls}"><strong>${escapeHtml(statusText)}</strong></td>
-    `;
-    tbody.appendChild(tr);
-  });
+  if (!seeds.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:16px;">${isRu() ? "Активных сидов пока нет — загрузите модель во вкладке «Модели»." : "No active peers yet — load a model in the Models tab."}</td></tr>`;
+  } else {
+    let hlStart = -1;
+    let hlEnd = -1;
+    if (highlightedSeedSpan) {
+      const parts = highlightedSeedSpan.split("-").map(Number);
+      if (parts.length === 2) { hlStart = parts[0]; hlEnd = parts[1]; }
+    }
+
+    seeds.forEach((s) => {
+      const tr = document.createElement("tr");
+      const ls = Number(s.layer_start || 0);
+      const le = Number(s.layer_end || 0);
+      const isHl = hlStart >= 0 && ls <= hlStart && le >= hlEnd;
+      if (isHl) tr.className = "seed-row-highlight";
+
+      const leftPct = Math.max(0, Math.min(100, (ls / totalLayers) * 100));
+      const widthPct = Math.max(6, Math.min(100 - leftPct, ((le - ls) / totalLayers) * 100));
+      const isBackup = s.node_id.toLowerCase().includes("backup");
+      const statusText = s.banned
+        ? t("banned")
+        : s.alive
+        ? (isBackup ? (isRu() ? "Резерв (онлайн)" : "Backup (online)") : (isRu() ? "Раздаёт" : "Serving"))
+        : (isRu() ? "Офлайн" : "Offline");
+      const statusCls = s.banned || !s.alive ? "status-bad" : "status-ok";
+      const ping = Number(s.latency_ms || 0);
+      const pingCls = ping <= 50 ? "ping-good" : ping <= 150 ? "ping-mid" : "ping-bad";
+
+      tr.innerHTML = `
+        <td><strong>${escapeHtml(s.node_id)}</strong>${s.tee_enabled ? ' <span class="badge">TEE</span>' : ""}</td>
+        <td>
+          <div class="seed-span-wrap">
+            <div class="seed-span-track" title="${isRu() ? "Слои" : "Layers"} ${ls}–${Math.max(ls, le - 1)} ${isRu() ? "из" : "of"} ${totalLayers}">
+              <div class="seed-span-fill ${s.alive && !s.banned ? "online" : "offline"}" style="left:${leftPct}%;width:${widthPct}%;"></div>
+            </div>
+            <span class="mono muted" style="font-size:10.5px;">${isRu() ? "Слои" : "Layers"} ${ls}–${Math.max(ls, le - 1)} (${Math.round(((le - ls) / totalLayers) * 100)}%)</span>
+          </div>
+        </td>
+        <td class="mono ${pingCls}">${ping} ${t("ms_unit")}</td>
+        <td class="mono">${formatUptimeHuman(s.uptime_sec)} (${s.uptime_multiplier}x)</td>
+        <td class="mono">${s.credits} ${t("cr_unit")}</td>
+        <td class="${statusCls}"><strong>${escapeHtml(statusText)}</strong></td>
+      `;
+      tbody.appendChild(tr);
+    });
+  }
 
   const audit = document.getElementById("audit-log");
   const logs = data.audit_log || [];

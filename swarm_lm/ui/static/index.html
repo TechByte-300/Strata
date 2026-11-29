@@ -566,6 +566,21 @@
               </div>
             </div>
 
+            <div class="card seed-map-card">
+              <div class="seed-map-head">
+                <div>
+                  <h3 style="margin:0;" data-i18n="seed_map_title">How the Model Is Split Across Peers</h3>
+                  <p class="subtitle" data-i18n="seed_map_sub">Your prompt stays on your PC, passes through encrypted layer blocks held by peers, and returns as the answer.</p>
+                </div>
+                <div class="seed-legend">
+                  <span class="seed-legend-item"><span class="seed-dot safe"></span><span data-i18n="legend_safe">Backed up (2+)</span></span>
+                  <span class="seed-legend-item"><span class="seed-dot single"></span><span data-i18n="legend_single">1 peer</span></span>
+                  <span class="seed-legend-item"><span class="seed-dot missing"></span><span data-i18n="legend_missing">Missing / offline</span></span>
+                </div>
+              </div>
+              <div id="seed-pipeline-map" class="seed-pipeline-map"></div>
+            </div>
+
             <div class="card table-card">
               <h3 data-i18n="network_peers">Network Peers</h3>
               <div class="table-wrap">
@@ -573,7 +588,7 @@
                   <thead>
                     <tr>
                       <th data-i18n="col_node">Node</th>
-                      <th data-i18n="col_layers">Layers</th>
+                      <th data-i18n="col_layers">Model Part (Layers)</th>
                       <th data-i18n="col_ping">Ping</th>
                       <th data-i18n="col_uptime">Uptime</th>
                       <th data-i18n="col_quota">Quota</th>
@@ -829,21 +844,27 @@
     </div>
   </div>
 
-  <!-- MODAL: Launch Model -->
+  <!-- MODAL: Launch Model (Smart HuggingFace URL / Live Autocomplete Search) -->
   <div id="modal-announce" class="modal-backdrop blur-backdrop hidden">
-    <div class="modal">
+    <div class="modal modal-launch-lg">
       <div class="modal-header">
-        <h3 data-i18n="modal_launch_title">Launch Model in Network</h3>
+        <h3 data-i18n="modal_launch_title">Launch Model</h3>
         <button class="close-btn-lg" data-close-modal="modal-announce" title="Close">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
       <form id="form-announce" class="modal-body">
-        <p class="subtitle" data-i18n="modal_launch_sub">The model will appear as Waiting for peers so others can contribute the remaining layers.</p>
-        <label class="field">
-          <span data-i18n="model_name_label">HuggingFace model repo</span>
-          <input type="text" id="inp-model-name" required placeholder="e.g. Qwen/Qwen2.5-7B-Instruct" />
-        </label>
+        <p class="subtitle" data-i18n="modal_launch_sub">Paste a HuggingFace link or start typing any model name — matching models appear instantly.</p>
+        <div class="launch-search-wrap">
+          <label class="field">
+            <span data-i18n="model_name_label">HuggingFace link or model name</span>
+            <input type="text" id="inp-model-name" required autocomplete="off" placeholder="https://huggingface.co/Qwen/Qwen2.5-7B-Instruct or type qwen, gemma, llama..." />
+          </label>
+          <div id="launch-suggestions" class="launch-suggestions hidden"></div>
+        </div>
+
+        <div id="launch-selected-preview" class="launch-selected-preview hidden"></div>
+
         <div class="grid-2">
           <label class="field">
             <span data-i18n="arch_label">Architecture</span>
@@ -858,9 +879,12 @@
           <span data-i18n="launched_by_label">Launched by</span>
           <input type="text" id="inp-model-host" value="@you" />
         </label>
-        <div class="modal-footer">
+        <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;">
           <button type="button" class="btn secondary" data-close-modal="modal-announce" data-i18n="cancel">Cancel</button>
-          <button type="submit" class="btn primary" data-i18n="publish">Publish</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="submit" class="btn secondary" data-i18n="publish">Publish to Swarm</button>
+            <button type="button" id="btn-launch-load-now" class="btn primary" data-i18n="load_btn">Download &amp; Start</button>
+          </div>
         </div>
       </form>
     </div>

@@ -235,11 +235,18 @@ def _extract_hf_model_specs(item: dict[str, Any], repo_id: str) -> dict[str, Any
     vram_hint = f"~{_format_gb(weights_bytes * 1.25)}" if weights_bytes > 0 else "—"
 
     cfg = item.get("config") or {}
-    archs = cfg.get("architectures") or []
-    arch = str(archs[0]) if archs else str(cfg.get("model_type") or "")
-    layers = int(cfg.get("num_hidden_layers") or 0)
-    max_pos = int(cfg.get("max_position_embeddings") or 0)
+    text_cfg = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
+    archs = cfg.get("architectures") or text_cfg.get("architectures") or []
+    arch = str(archs[0]) if archs else str(cfg.get("model_type") or text_cfg.get("model_type") or "")
+    layers = int(cfg.get("num_hidden_layers") or text_cfg.get("num_hidden_layers") or 0)
+    hidden_size = int(cfg.get("hidden_size") or text_cfg.get("hidden_size") or 0)
+    vocab_size = int(cfg.get("vocab_size") or text_cfg.get("vocab_size") or 0)
+    max_pos = int(cfg.get("max_position_embeddings") or text_cfg.get("max_position_embeddings") or 0)
     ctx_str = f"{max_pos // 1024}K" if max_pos >= 1024 else (str(max_pos) if max_pos > 0 else "")
+
+    raw_tags = [str(t) for t in (item.get("tags") or [])]
+    has_safetensors = bool(st) or any(t.lower() == "safetensors" for t in raw_tags)
+    fmt_label = "safetensors" if has_safetensors else ("GGUF" if any(t.lower() == "gguf" for t in raw_tags) else "weights")
 
     return {
         "params": params_str or "LLM",
@@ -247,11 +254,32 @@ def _extract_hf_model_specs(item: dict[str, Any], repo_id: str) -> dict[str, Any
         "size_hint": weights_human,
         "vram_hint": vram_hint,
         "precision": precision,
-        "format": "safetensors",
+        "format": fmt_label,
+        "has_safetensors": has_safetensors,
+        "pipeline_tag": str(item.get("pipeline_tag") or ""),
         "arch": arch,
         "layers": layers,
+        "hidden_size": hidden_size,
+        "vocab_size": vocab_size,
         "context_len": ctx_str,
     }
+
+
+def _parse_hf_repo_input(raw: str) -> str | None:
+    """Extract 'owner/repo' from a HuggingFace URL or direct 'owner/repo' string."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = re.match(
+        r"^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co)/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[/?#].*)?$",
+        s,
+        re.IGNORECASE,
+    )
+    if m:
+        return m.group(1).strip("/")
+    if re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", s):
+        return s
+    return None
 
 _IGNORED_WORKSPACE_DIRS = {
     ".git",
@@ -752,7 +780,7 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.6"
+        data["version"] = "1.0.7"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
@@ -771,12 +799,28 @@ def create_ui_app(
             return FileResponse(STATIC_DIR / "strata-icon.svg", media_type="image/svg+xml")
 
         key = clean_owner.lower()
-        # 1. Check bundled real HuggingFace avatars first (instant & works offline)
+        # 1. Check bundled official AI brand SVG logos first, then webp/png fallbacks
         logos_dir = STATIC_DIR / "logos"
-        for ext, mime in (("webp", "image/webp"), ("png", "image/png"), ("jpg", "image/jpeg"), ("svg", "image/svg+xml")):
-            bundled = logos_dir / f"{key}.{ext}"
-            if bundled.exists():
-                return FileResponse(bundled, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+        alias_map = {
+            "deepseek-ai": "deepseek",
+            "meta-llama": "meta",
+            "mistralai": "mistral",
+            "huggingfacetb": "huggingface",
+            "stabilityai": "stability",
+            "black-forest-labs": "flux",
+            "moonshotai": "kimi",
+            "zai-org": "zhipu",
+            "thudm": "zhipu",
+            "01-ai": "yi",
+        }
+        lookup_keys = [key]
+        if key in alias_map:
+            lookup_keys.insert(0, alias_map[key])
+        for lk in lookup_keys:
+            for ext, mime in (("svg", "image/svg+xml"), ("webp", "image/webp"), ("png", "image/png"), ("jpg", "image/jpeg")):
+                bundled = logos_dir / f"{lk}.{ext}"
+                if bundled.exists():
+                    return FileResponse(bundled, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
 
         # 2. Check in-memory cache
         if key in avatar_mem_cache:
@@ -858,11 +902,142 @@ def create_ui_app(
             )
         return {"models": items, "loading": dict(model_status)}
 
+    def _build_hf_model_card(item: dict[str, Any], cached_by_name: dict[str, Any]) -> dict[str, Any] | None:
+        repo_id = str(item.get("id") or item.get("modelId") or "").strip()
+        if not repo_id or item.get("private"):
+            return None
+        c = cached_by_name.get(repo_id.lower())
+        specs = _extract_hf_model_specs(item, repo_id)
+        keep_tags = {
+            "safetensors",
+            "gguf",
+            "conversational",
+            "text-generation",
+            "image-text-to-text",
+            "text-to-image",
+            "qwen2",
+            "qwen3",
+            "llama",
+            "mistral",
+            "gemma",
+            "gemma2",
+            "gemma3",
+            "deepseek",
+            "phi",
+            "code",
+            "vision",
+        }
+        tags = [t for t in (item.get("tags") or []) if str(t).lower() in keep_tags][:4]
+        pt = specs.get("pipeline_tag")
+        if pt and pt not in tags and len(tags) < 4:
+            tags.append(pt)
+        dl = int(item.get("downloads") or 0)
+        lk = int(item.get("likes") or 0)
+        return {
+            "repo": repo_id,
+            "title": repo_id.split("/")[-1],
+            **specs,
+            "tags": tags or [specs.get("format") or "model"],
+            "desc_en": f"HuggingFace Hub · {dl:,} downloads · {lk:,} likes",
+            "desc_ru": f"HuggingFace Hub · {dl:,} скачиваний · {lk:,} лайков",
+            "downloads": dl,
+            "likes": lk,
+            "gated": bool(item.get("gated")),
+            "cached": bool(c and c.get("bytes", 0) > 1024 * 1024),
+            "cached_human": c["human"] if c else None,
+        }
+
+    @app.get("/api/models/inspect")
+    async def api_models_inspect(source: str = Query(...)) -> dict[str, Any]:
+        """Inspect a specific HuggingFace model by full URL or owner/repo for the Launch modal."""
+        repo = _parse_hf_repo_input(source)
+        if not repo:
+            raise HTTPException(
+                status_code=422,
+                detail="Enter a HuggingFace URL (https://huggingface.co/owner/repo) or model ID (owner/repo).",
+            )
+        stats = get_cache_stats(cache_dir=cache_dir)
+        cached_by_name = {m["name"].lower(): m for m in stats.get("models", [])}
+
+        # Check curated catalog first as fallback metadata
+        curated_hit = next((m for m in ON_DEMAND_MODEL_CATALOG if m["repo"].lower() == repo.lower()), None)
+
+        own_client = github_http_client_override is None
+        client = github_http_client_override or httpx.AsyncClient(timeout=10.0, follow_redirects=True)
+        try:
+            resp = await client.get(
+                f"https://huggingface.co/api/models/{repo}",
+                params=[
+                    ("expand[]", "safetensors"),
+                    ("expand[]", "config"),
+                    ("expand[]", "downloads"),
+                    ("expand[]", "likes"),
+                    ("expand[]", "tags"),
+                    ("expand[]", "gated"),
+                    ("expand[]", "pipeline_tag"),
+                ],
+                headers={"User-Agent": "Strata-Desktop/1.0"},
+            )
+            if resp.status_code == 200:
+                card = _build_hf_model_card(resp.json(), cached_by_name)
+                if card is not None:
+                    # HF metadata API omits num_hidden_layers on many repos; enrich from raw config.json
+                    if not card.get("layers") or not card.get("context_len"):
+                        try:
+                            cfg_r = await client.get(
+                                f"https://huggingface.co/{repo}/raw/main/config.json",
+                                headers={"User-Agent": "Strata-Desktop/1.0"},
+                                timeout=4.0,
+                            )
+                            if cfg_r.status_code == 200:
+                                raw_cfg = cfg_r.json()
+                                tcfg = raw_cfg.get("text_config") if isinstance(raw_cfg.get("text_config"), dict) else {}
+                                layers_val = int(raw_cfg.get("num_hidden_layers") or tcfg.get("num_hidden_layers") or 0)
+                                hidden_val = int(raw_cfg.get("hidden_size") or tcfg.get("hidden_size") or 0)
+                                vocab_val = int(raw_cfg.get("vocab_size") or tcfg.get("vocab_size") or 0)
+                                max_pos = int(raw_cfg.get("max_position_embeddings") or tcfg.get("max_position_embeddings") or 0)
+                                archs = raw_cfg.get("architectures") or tcfg.get("architectures") or []
+                                if layers_val > 0:
+                                    card["layers"] = layers_val
+                                if hidden_val > 0:
+                                    card["hidden_size"] = hidden_val
+                                if vocab_val > 0:
+                                    card["vocab_size"] = vocab_val
+                                if max_pos > 0:
+                                    card["context_len"] = f"{max_pos // 1024}K" if max_pos >= 1024 else str(max_pos)
+                                if archs and not card.get("arch"):
+                                    card["arch"] = str(archs[0])
+                        except Exception:
+                            pass
+                    return {"model": card}
+            if curated_hit is not None:
+                c = cached_by_name.get(repo.lower())
+                return {
+                    "model": {
+                        **curated_hit,
+                        "cached": bool(c and c.get("bytes", 0) > 1024 * 1024),
+                        "cached_human": c["human"] if c else None,
+                    }
+                }
+            raise HTTPException(status_code=404, detail=f"Model not found on HuggingFace: {repo}")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if curated_hit is not None:
+                return {"model": curated_hit}
+            raise HTTPException(status_code=502, detail=f"HuggingFace inspect failed: {exc}") from exc
+        finally:
+            if own_client:
+                await client.aclose()
+
     @app.get("/api/models/search")
-    async def api_models_search(q: str = Query(default="")) -> dict[str, Any]:
-        """Search local catalog + HuggingFace Hub for safe safetensors causal LLMs (never crashes on errors)."""
-        query = q.strip()
-        q_low = query.lower()
+    async def api_models_search(q: str = Query(default=""), limit: int = Query(default=28, ge=4, le=50)) -> dict[str, Any]:
+        """Search local catalog + HuggingFace Hub broadly (URL, exact owner/repo, popularity + relevance)."""
+        raw_query = q.strip()
+        parsed_repo = _parse_hf_repo_input(raw_query)
+        search_term = parsed_repo or raw_query
+        q_low = search_term.lower()
+
         stats = get_cache_stats(cache_dir=cache_dir)
         cached_by_name = {m["name"].lower(): m for m in stats.get("models", [])}
 
@@ -886,69 +1061,78 @@ def create_ui_app(
 
         hf_matches: list[dict[str, Any]] = []
         hf_error: str | None = None
-        if query:
+        if search_term:
             own_client = github_http_client_override is None
             client = github_http_client_override or httpx.AsyncClient(timeout=10.0, follow_redirects=True)
+            expand_params = [
+                ("expand[]", "safetensors"),
+                ("expand[]", "config"),
+                ("expand[]", "downloads"),
+                ("expand[]", "likes"),
+                ("expand[]", "tags"),
+                ("expand[]", "gated"),
+                ("expand[]", "pipeline_tag"),
+            ]
+            seen = {m["repo"].lower() for m in local_matches}
             try:
-                resp = await client.get(
-                    "https://huggingface.co/api/models",
-                    params=[
-                        ("search", query),
-                        ("filter", "safetensors"),
-                        ("pipeline_tag", "text-generation"),
-                        ("sort", "downloads"),
-                        ("direction", "-1"),
-                        ("limit", "16"),
-                        ("expand[]", "safetensors"),
-                        ("expand[]", "config"),
-                        ("expand[]", "downloads"),
-                        ("expand[]", "likes"),
-                        ("expand[]", "tags"),
-                        ("expand[]", "gated"),
-                    ],
-                    headers={"User-Agent": "Strata-Desktop/1.0"},
-                )
-                if resp.status_code == 200:
-                    seen = {m["repo"].lower() for m in local_matches}
-                    for item in resp.json():
-                        repo_id = str(item.get("id") or item.get("modelId") or "").strip()
-                        if not repo_id or repo_id.lower() in seen:
-                            continue
-                        if item.get("private"):
-                            continue
-                        seen.add(repo_id.lower())
-                        c = cached_by_name.get(repo_id.lower())
-                        specs = _extract_hf_model_specs(item, repo_id)
-                        tags = [t for t in (item.get("tags") or []) if t in ("safetensors", "conversational", "qwen2", "llama", "mistral", "gemma", "deepseek", "code")][:4]
-                        dl = int(item.get("downloads") or 0)
-                        lk = int(item.get("likes") or 0)
-                        hf_matches.append(
-                            {
-                                "repo": repo_id,
-                                "title": repo_id.split("/")[-1],
-                                **specs,
-                                "tags": tags or ["safetensors"],
-                                "desc_en": f"HuggingFace Hub · {dl:,} downloads · {lk:,} likes",
-                                "desc_ru": f"HuggingFace Hub · {dl:,} скачиваний · {lk:,} лайков",
-                                "downloads": dl,
-                                "likes": lk,
-                                "gated": bool(item.get("gated")),
-                                "cached": bool(c and c.get("bytes", 0) > 1024 * 1024),
-                                "cached_human": c["human"] if c else None,
-                            }
+                # 1. Exact repo lookup if user pasted URL or owner/repo
+                if parsed_repo:
+                    try:
+                        exact_resp = await client.get(
+                            f"https://huggingface.co/api/models/{parsed_repo}",
+                            params=expand_params,
+                            headers={"User-Agent": "Strata-Desktop/1.0"},
                         )
-                else:
-                    hf_error = f"HuggingFace Hub returned HTTP {resp.status_code}"
+                        if exact_resp.status_code == 200:
+                            card = _build_hf_model_card(exact_resp.json(), cached_by_name)
+                            if card is not None:
+                                seen.add(card["repo"].lower())
+                                hf_matches.append(card)
+                    except Exception:
+                        pass
+
+                # 2. Broad search without restrictive pipeline_tag/safetensors filters (finds ALL models: VL, Gemma3/4, Qwen3, FLUX, etc.)
+                search_queries = [
+                    [("search", search_term), ("sort", "downloads"), ("direction", "-1"), ("limit", str(limit)), *expand_params],
+                    [("search", search_term), ("limit", str(min(20, limit))), *expand_params],
+                ]
+                any_ok = False
+                last_status: int | None = None
+                for params in search_queries:
+                    resp = await client.get(
+                        "https://huggingface.co/api/models",
+                        params=params,
+                        headers={"User-Agent": "Strata-Desktop/1.0"},
+                    )
+                    if resp.status_code == 200:
+                        any_ok = True
+                        for item in resp.json():
+                            card = _build_hf_model_card(item, cached_by_name)
+                            if card is None or card["repo"].lower() in seen:
+                                continue
+                            seen.add(card["repo"].lower())
+                            hf_matches.append(card)
+                            if len(hf_matches) >= limit:
+                                break
+                    else:
+                        last_status = resp.status_code
+                    if len(hf_matches) >= limit:
+                        break
+
+                if not any_ok and not hf_matches and last_status is not None:
+                    hf_error = f"HuggingFace Hub returned HTTP {last_status}"
             except Exception as exc:
-                hf_error = f"HuggingFace search unavailable: {exc}"
+                if not hf_matches:
+                    hf_error = f"HuggingFace search unavailable: {exc}"
             finally:
                 if own_client:
                     await client.aclose()
 
         return {
-            "query": query,
+            "query": search_term,
+            "parsed_repo": parsed_repo,
             "curated": local_matches,
-            "huggingface": hf_matches,
+            "huggingface": hf_matches[:limit],
             "error": hf_error,
         }
 
@@ -956,11 +1140,11 @@ def create_ui_app(
     async def api_models_load(req: ModelLoadRequest) -> dict[str, Any]:
         if on_load_model is None:
             raise HTTPException(status_code=400, detail="On-demand model loading requires local InProcessCluster")
-        clean_repo = req.model_name.strip()
+        clean_repo = _parse_hf_repo_input(req.model_name) or req.model_name.strip()
         if "/" not in clean_repo:
             raise HTTPException(
                 status_code=422,
-                detail="Enter a full HuggingFace repo ID like 'Qwen/Qwen2.5-0.5B-Instruct' or use the search box.",
+                detail="Enter a HuggingFace URL (https://huggingface.co/owner/repo) or repo ID like 'Qwen/Qwen2.5-0.5B-Instruct'.",
             )
         try:
             st = await on_load_model(clean_repo, req.dtype)
