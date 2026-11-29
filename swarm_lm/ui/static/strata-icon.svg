@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 148 148" width="512" height="512" role="img" aria-label="Strata">
+  <rect width="148" height="148" rx="18" fill="#161412"/>
+  <g transform="translate(14,14)">
+    <path d="M0 0H44V9H9V19.5H44V48H0V39H35V28.5H0Z" fill="#F3EFE6"/>
+    <path d="M50 0H120V9H71V64H62V9H50Z" fill="#F3EFE6"/>
+    <path d="M77 15H120V43.5H109.5L120 64H110L99.5 43.5H86V64H77Z M86 24H111V34.5H86Z" fill="#E05A3A" fill-rule="evenodd"/>
+    <path d="M11 54H45L56 65V120H47V101.5H9V120H0V65Z M15 63H41L47 69V92.5H9V69Z" fill="#F3EFE6" fill-rule="evenodd"/>
+    <path d="M62 70H120V79H82V120H73V79H62Z" fill="#F3EFE6"/>
+    <path d="M94.5 85H113.5L120 91.5V120H112V110H96V120H88V91.5Z M98 93H110L112 95V102H96V95Z" fill="#E05A3A" fill-rule="evenodd"/>
+  </g>
+</svg>

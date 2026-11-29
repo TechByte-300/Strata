@@ -2,12 +2,55 @@
 
 from __future__ import annotations
 
+import ctypes
+import inspect
 import os
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
+
+_APP_ICON_ICO = Path(__file__).parent / "ui" / "static" / "strata-icon.ico"
+_APP_ICON_PNG = Path(__file__).parent / "ui" / "static" / "strata-icon.png"
+
+
+def _set_windows_app_id(app_id: str = "Strata.Desktop") -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except Exception:
+        pass
+
+
+def _apply_windows_window_icon(title: str, icon_path: Path) -> None:
+    if sys.platform != "win32" or not icon_path.exists():
+        return
+    try:
+        user32 = ctypes.windll.user32
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        WM_SETICON = 0x0080
+
+        hwnd = 0
+        for _ in range(25):
+            hwnd = user32.FindWindowW(None, title)
+            if hwnd:
+                break
+            time.sleep(0.1)
+        if not hwnd:
+            return
+
+        hicon_small = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        hicon_big = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+        if hicon_small:
+            user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
+        if hicon_big:
+            user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
+    except Exception:
+        pass
 
 
 def _wait_for_server(url: str, timeout_sec: float = 30.0) -> bool:
@@ -53,10 +96,12 @@ def launch_desktop_window(
     if not ready:
         print(f"[Desktop] Local UI server did not respond in time at {url}")
 
+    _set_windows_app_id("Strata.Desktop")
+
     try:
         import webview  # type: ignore[import-not-found]
 
-        webview.create_window(
+        window = webview.create_window(
             title,
             url,
             width=width,
@@ -64,7 +109,23 @@ def launch_desktop_window(
             min_size=(960, 640),
             background_color="#0e1015",
         )
-        webview.start()
+
+        def _on_shown() -> None:
+            _apply_windows_window_icon(title, _APP_ICON_ICO)
+
+        if hasattr(window, "events") and hasattr(window.events, "shown"):
+            window.events.shown += _on_shown
+
+        start_kwargs: dict[str, object] = {}
+        icon_file = _APP_ICON_ICO if sys.platform == "win32" else _APP_ICON_PNG
+        if icon_file.exists():
+            try:
+                if "icon" in inspect.signature(webview.start).parameters:
+                    start_kwargs["icon"] = str(icon_file)
+            except Exception:
+                pass
+
+        webview.start(**start_kwargs)
         return None
     except Exception as exc:
         print(f"[Desktop] pywebview unavailable ({exc}), falling back to app-mode window...")

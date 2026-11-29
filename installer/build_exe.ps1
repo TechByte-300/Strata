@@ -46,16 +46,25 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $exePath = Join-Path $distDir "StrataSetup-$Version.exe"
 $csPath = Join-Path $PSScriptRoot "StrataInstaller.cs"
+$iconPath = Join-Path $root "swarm_lm\ui\static\strata-icon.ico"
 
 Write-Host "[3/4] Compiling native GUI installer $exePath ..." -ForegroundColor Cyan
-& $csc /nologo /target:winexe /optimize+ `
-    /out:$exePath `
-    /resource:"$payloadZip,strata_payload.zip" `
-    /r:System.Windows.Forms.dll `
-    /r:System.Drawing.dll `
-    /r:System.IO.Compression.dll `
-    /r:System.IO.Compression.FileSystem.dll `
-    $csPath
+$cscArgs = @(
+    "/nologo",
+    "/target:winexe",
+    "/optimize+",
+    "/out:$exePath",
+    "/resource:$payloadZip,strata_payload.zip",
+    "/r:System.Windows.Forms.dll",
+    "/r:System.Drawing.dll",
+    "/r:System.IO.Compression.dll",
+    "/r:System.IO.Compression.FileSystem.dll"
+)
+if (Test-Path $iconPath) {
+    $cscArgs += "/win32icon:$iconPath"
+}
+$cscArgs += $csPath
+& $csc @cscArgs
 
 if ($LASTEXITCODE -ne 0) {
     throw "csc.exe compilation failed with exit code $LASTEXITCODE"

@@ -22,6 +22,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
+SetupIconFile=..\swarm_lm\ui\static\strata-icon.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -39,8 +40,8 @@ Source: "..\swarm_lm\*"; DestDir: "{app}\swarm_lm"; Flags: ignoreversion recurse
 Source: "install_strata.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\swarm_lm\ui\static\strata-icon.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\swarm_lm\ui\static\strata-icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\install_strata.ps1"" -InstallDir ""{app}"" -SourceDir ""{app}"" -SkipLaunch"; StatusMsg: "Setting up isolated Python environment..."; Flags: runhidden waituntilterminated

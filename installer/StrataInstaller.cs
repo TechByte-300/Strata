@@ -24,6 +24,7 @@ namespace StrataInstaller
         public InstallerForm()
         {
             Text = "Strata 0.1.5 Setup";
+            try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
             ClientSize = new Size(520, 390);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;

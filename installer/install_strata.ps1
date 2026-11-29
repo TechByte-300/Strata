@@ -106,6 +106,7 @@ WshShell.Run """$InstallDir\.venv\Scripts\pythonw.exe"" run_swarm.py --mode $Mod
 "@ | Set-Content -Path $launcherVbs -Encoding ASCII
 
 $wsh = New-Object -ComObject WScript.Shell
+$iconPath = Join-Path $InstallDir "swarm_lm\ui\static\strata-icon.ico"
 
 # Start Menu shortcut
 $startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
@@ -114,6 +115,7 @@ $startShortcut.TargetPath = "wscript.exe"
 $startShortcut.Arguments = "`"$launcherVbs`""
 $startShortcut.WorkingDirectory = $InstallDir
 $startShortcut.Description = "Strata — Distributed P2P AI Desktop"
+if (Test-Path $iconPath) { $startShortcut.IconLocation = "$iconPath,0" }
 $startShortcut.Save()
 
 # Desktop shortcut
@@ -124,6 +126,7 @@ if (-not $NoDesktopShortcut) {
     $deskShortcut.Arguments = "`"$launcherVbs`""
     $deskShortcut.WorkingDirectory = $InstallDir
     $deskShortcut.Description = "Strata — Distributed P2P AI Desktop"
+    if (Test-Path $iconPath) { $deskShortcut.IconLocation = "$iconPath,0" }
     $deskShortcut.Save()
 }
 
