@@ -2,9 +2,9 @@
 ; Build with: iscc.exe installer\strata.iss
 
 #define MyAppName "Strata"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "1.0.0"
 #define MyAppPublisher "Strata Contributors"
-#define MyAppURL "https://github.com/strata-ai/strata"
+#define MyAppURL "https://github.com/TechByte-300/Strata"
 
 [Setup]
 AppId={{8E5F2A7B-4C9D-4F1E-9B2A-7D6C3E1A5F04}
@@ -40,9 +40,9 @@ Source: "..\swarm_lm\*"; DestDir: "{app}\swarm_lm"; Flags: ignoreversion recurse
 Source: "install_strata.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\swarm_lm\ui\static\strata-icon.ico"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\swarm_lm\ui\static\strata-icon.ico"; Tasks: desktopicon
+Name: "{group}\{#MyAppName}"; Filename: "{app}\.venv\Scripts\Strata.exe"; Parameters: "run_swarm.py --mode real --hf-model Qwen/Qwen2.5-0.5B-Instruct --dtype float16 --desktop"; WorkingDir: "{app}"; IconFilename: "{app}\swarm_lm\ui\static\strata-icon.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\.venv\Scripts\Strata.exe"; Parameters: "run_swarm.py --mode real --hf-model Qwen/Qwen2.5-0.5B-Instruct --dtype float16 --desktop"; WorkingDir: "{app}"; IconFilename: "{app}\swarm_lm\ui\static\strata-icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\install_strata.ps1"" -InstallDir ""{app}"" -SourceDir ""{app}"" -SkipLaunch"; StatusMsg: "Setting up isolated Python environment..."; Flags: runhidden waituntilterminated
-Filename: "wscript.exe"; Parameters: """{app}\Strata.vbs"""; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\.venv\Scripts\Strata.exe"; Parameters: "run_swarm.py --mode real --hf-model Qwen/Qwen2.5-0.5B-Instruct --dtype float16 --desktop"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent

@@ -11,11 +11,15 @@
 </head>
 <body>
   <div class="desktop-app">
-    <!-- TOP: Chrome-style Network Tabs -->
+    <!-- TOP: Network Tabs -->
     <header class="tabbar">
       <div class="tabbar-left">
+        <div class="brand-chip" title="Strata v1.0.0">
+          <img src="/static/strata-icon.svg" alt="Strata" class="brand-logo-sm" />
+          <span class="brand-title">Strata</span>
+        </div>
         <div id="server-tabs" class="server-tabs"></div>
-        <button id="btn-open-server-modal" class="tab-add-btn" title="Add network or create zero-server P2P room">+</button>
+        <button id="btn-open-server-modal" class="tab-add-btn" title="Add network or create P2P room">+</button>
       </div>
       <div class="tabbar-right">
         <span id="server-meta" class="meta-pill mono">Connecting...</span>
@@ -23,14 +27,13 @@
     </header>
     <div class="tab-bridge"></div>
 
-    <!-- BODY: Single Clean Left Sidebar + Main Workspace -->
+    <!-- BODY: Left Sidebar + Main Workspace -->
     <div class="app-body">
-      <!-- LEFT SIDEBAR -->
       <aside class="left-sidebar">
         <div class="sb-net-card">
           <div class="sb-net-top">
             <span id="sb-net-name" class="sb-net-name">Main Swarm</span>
-            <span id="mode-badge" class="badge">v1.0</span>
+            <span id="mode-badge" class="badge">v1.0.0</span>
           </div>
           <button id="btn-copy-invite" class="btn secondary xs" style="width:100%;margin-top:8px;" data-i18n="invite">Invite</button>
         </div>
@@ -48,12 +51,12 @@
           <button class="side-item" data-tab="chat" id="nav-chat-btn">
             <span class="side-item-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-              <span data-i18n="nav_chat">Chat</span>
+              <span data-i18n="nav_chat">Studio &amp; Chat</span>
             </span>
             <span id="chat-chevron" class="chevron-icon">▾</span>
           </button>
 
-          <!-- Collapsible New chat + Antigravity-style Projects under Chat -->
+          <!-- Collapsible New chat + Local IDE Projects under Studio & Chat -->
           <div id="chat-submenu" class="side-chat-submenu">
             <button id="btn-new-chat" class="sub-new-chat-btn">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -76,21 +79,21 @@
           <div class="side-section-label" style="margin-top:14px;" data-i18n="sec_extensions">Extensions</div>
           <button class="side-item" data-tab="skills">
             <span class="side-item-left">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-              <span data-i18n="nav_skills">Skills</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+              <span data-i18n="nav_skills">Skills Library</span>
             </span>
-            <span id="badge-skills-count" class="nav-meta">0 on</span>
+            <span id="badge-skills-count" class="nav-meta">0</span>
           </button>
 
           <button class="side-item" data-tab="plugins">
             <span class="side-item-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-              <span data-i18n="nav_plugins">Plugins</span>
+              <span data-i18n="nav_plugins">Integrations</span>
             </span>
-            <span id="badge-plugins-count" class="nav-meta">3 on</span>
+            <span id="badge-plugins-count" class="nav-meta">API</span>
           </button>
 
-          <div class="side-section-label" style="margin-top:14px;" data-i18n="sec_system">Node</div>
+          <div class="side-section-label" style="margin-top:14px;" data-i18n="sec_system">P2P Node</div>
           <button class="side-item" data-tab="seeding">
             <span class="side-item-left">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
@@ -100,7 +103,6 @@
           </button>
         </nav>
 
-        <!-- Sidebar Bottom Controls: Status + Language + Settings -->
         <div class="side-footer">
           <div class="side-status-line mono">
             <span id="sb-dot" class="tab-dot online"></span>
@@ -119,41 +121,50 @@
 
       <!-- MAIN WORKSPACE -->
       <main class="workspace">
-        <div id="offline-banner" class="offline-banner hidden">
-          <span id="offline-banner-text">Unable to reach selected network.</span>
-          <button id="btn-retry-status" class="btn secondary xs">Retry</button>
+        <!-- Model loading banner (real mode first-run shard sync) -->
+        <div id="loading-banner" class="loading-banner hidden">
+          <div class="loading-banner-top">
+            <span id="loading-banner-text">Loading model shards...</span>
+            <span id="loading-banner-pct" class="mono">0%</span>
+          </div>
+          <div class="loading-bar-track"><div id="loading-bar-fill" class="loading-bar-fill" style="width:0%"></div></div>
         </div>
 
-        <!-- TAB 1: MODELS -->
+        <div id="offline-banner" class="offline-banner hidden">
+          <span id="offline-banner-text">Unable to reach selected network.</span>
+          <button id="btn-retry-status" class="btn secondary xs" data-i18n="retry">Retry</button>
+        </div>
+
+        <!-- TAB 1: MODELS (Swarm Torrent Lobby) -->
         <section id="tab-lobby" class="panel active">
           <div class="container">
             <div class="summary-strip">
               <div class="summary-item">
-                <span class="summary-label">Peers online</span>
+                <span class="summary-label" data-i18n="sum_peers">Peers online</span>
                 <strong id="sum-peers" class="summary-val mono">0</strong>
               </div>
               <div class="summary-item">
-                <span class="summary-label">Ready models</span>
+                <span class="summary-label" data-i18n="sum_ready">Ready models</span>
                 <strong id="sum-ready" class="summary-val mono">0</strong>
               </div>
               <div class="summary-item">
-                <span class="summary-label">Waiting for peers</span>
+                <span class="summary-label" data-i18n="sum_waiting">Waiting for peers</span>
                 <strong id="sum-waiting" class="summary-val mono">0</strong>
               </div>
             </div>
 
             <div class="panel-header">
               <div>
-                <h2>Models in this network</h2>
-                <p class="subtitle">Pick a ready model to chat or help launch a waiting one.</p>
+                <h2 data-i18n="models_title">Models in this network</h2>
+                <p class="subtitle" data-i18n="models_sub">Pick a ready model to chat or contribute layers to launch a waiting one.</p>
               </div>
               <div class="header-actions">
                 <div class="filter-bar">
-                  <button class="filter-pill active" data-filter="all">All</button>
-                  <button class="filter-pill" data-filter="ready">Ready</button>
-                  <button class="filter-pill" data-filter="waiting">Waiting</button>
+                  <button class="filter-pill active" data-filter="all" data-i18n="filter_all">All</button>
+                  <button class="filter-pill" data-filter="ready" data-i18n="filter_ready">Ready</button>
+                  <button class="filter-pill" data-filter="waiting" data-i18n="filter_waiting">Waiting</button>
                 </div>
-                <button id="btn-open-announce-modal" class="btn primary">+ Launch model</button>
+                <button id="btn-open-announce-modal" class="btn primary" data-i18n="launch_model">+ Launch model</button>
               </div>
             </div>
 
@@ -161,189 +172,269 @@
           </div>
         </section>
 
-        <!-- TAB 2: FULL-WIDTH CHAT (Projects & Threads live under Chat in left sidebar) -->
+        <!-- TAB 2: STUDIO & CHAT (Chat + Local Project Workspace IDE side-by-side) -->
         <section id="tab-chat" class="panel chat-panel">
           <div class="chat-topbar">
             <div class="chat-title-stack">
               <div class="chat-title-line">
-                <h2 id="chat-thread-title" class="chat-proj-heading">Architecture notes</h2>
-                <button type="button" id="btn-chat-proj-menu" class="sub-ghost-icon" title="Chat &amp; project actions">
+                <h2 id="chat-thread-title" class="chat-proj-heading">New chat</h2>
+                <button type="button" id="btn-chat-proj-menu" class="sub-ghost-icon" title="Project actions">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
                 </button>
               </div>
-              <div class="chat-proj-sub" id="chat-proj-sub">
+              <button type="button" class="chat-proj-sub-btn" id="btn-bind-project-folder" title="Bind local project folder">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
-                <span id="chat-proj-title">swarm-lm</span>
-              </div>
-              <span id="chat-active-model-name" class="hidden">Active Model</span>
-              <span id="badge-chat-model" class="hidden">model</span>
+                <span id="chat-proj-title">workspace</span>
+                <span id="chat-proj-path-hint" class="muted mono"></span>
+              </button>
             </div>
             <div class="chat-head-actions">
-              <span id="chain-metrics" class="chat-meta">Private · ready</span>
+              <span id="chain-metrics" class="chat-meta mono">Private · ready</span>
               <select id="sel-chat-model" class="model-select" title="Active model">
-                <option value="active" id="chat-active-model-opt">Active Model</option>
+                <option value="active" id="chat-active-model-opt">Loading model...</option>
               </select>
-              <button id="btn-toggle-chat-opts" class="btn ghost xs">Parameters</button>
+              <button id="btn-toggle-workspace" class="btn secondary xs" title="Toggle project files &amp; code viewer">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+                <span data-i18n="ide_files">Files</span>
+              </button>
+              <button id="btn-toggle-chat-opts" class="btn ghost xs" data-i18n="chat_params">Parameters</button>
             </div>
           </div>
 
           <div id="chat-options-drawer" class="chat-options-drawer hidden">
             <div class="drawer-inner">
               <div class="chain-row">
-                <span class="muted">Route:</span>
-                <div id="chain-nodes" class="chain-nodes">Will build on first message</div>
+                <span class="muted" data-i18n="route_label">Route:</span>
+                <div id="chain-nodes" class="chain-nodes" data-i18n="route_pending">Will build on first message</div>
               </div>
               <div class="control-row">
-                <label class="chk"><input type="checkbox" id="chk-tee" /> TEE only</label>
+                <label class="chk"><input type="checkbox" id="chk-tee" /> <span data-i18n="tee_only">TEE only</span></label>
                 <label class="chk"><input type="checkbox" id="chk-spot" checked /> Spot-Check</label>
                 <label class="field-inline">Dtype
                   <select id="sel-dtype">
-                    <option value="int8" selected>INT8</option>
-                    <option value="float16">FP16</option>
+                    <option value="float16" selected>FP16</option>
                     <option value="float32">FP32</option>
+                    <option value="int8">INT8</option>
                   </select>
                 </label>
-                <label class="field-inline">Tokens <input type="number" id="num-tokens" value="64" min="4" max="256" /></label>
+                <label class="field-inline"><span data-i18n="tokens_label">Tokens</span> <input type="number" id="num-tokens" value="256" min="16" max="2048" /></label>
                 <label class="field-inline">Temp <input type="number" id="num-temp" value="0.7" min="0" max="2" step="0.1" /></label>
                 <label class="field-inline">Rep.Pen <input type="number" id="num-rep" value="1.15" min="1.0" max="2.0" step="0.05" /></label>
               </div>
             </div>
           </div>
 
-          <div id="chat-log" class="chat-log">
-            <div id="chat-empty-state" class="chat-empty">
-              <div class="empty-badge mono" id="chat-empty-project-badge">SwarmLM Core</div>
-              <div class="empty-title">Private Distributed Chat</div>
-              <p class="subtitle">Prompts and responses stay on your PC. Network peers only process encrypted intermediate layers.</p>
-              <div class="prompt-suggestions">
-                <button class="suggestion-btn" data-suggest="Explain simply how distributed LLM inference works.">How does distributed AI work?</button>
-                <button class="suggestion-btn" data-suggest="Write a short Python script to ping a list of hosts.">Python ping script</button>
-                <button class="suggestion-btn" data-suggest="Create a 4-week study plan to learn Rust.">4-week Rust plan</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Refined Floating Composer -->
-          <div class="chat-composer-wrap">
-            <div class="composer-card">
-              <div id="chat-attachments" class="composer-attachments hidden"></div>
-              <input type="file" id="file-attach-input" class="hidden" multiple />
-              <textarea id="prompt-input" rows="1" placeholder="Ask anything..."></textarea>
-              <div class="composer-toolbar">
-                <div class="composer-left" style="position:relative;">
-                  <button type="button" id="btn-attach-ctx" class="composer-icon-btn" title="Attach local file">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-                  </button>
-                  <button type="button" id="btn-perm-selector" class="perm-trigger-btn" title="Local Permissions">
-                    <span id="perm-trigger-icon" class="perm-icon-slot"></span>
-                    <span id="perm-trigger-label">Auto</span>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7;"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div id="perm-popover" class="perm-popover hidden">
-                    <div class="perm-popover-title">Local Permissions</div>
-                    <div id="perm-options-list" class="perm-options-list"></div>
+          <div class="studio-split">
+            <!-- Left: Chat Stream + Composer -->
+            <div class="studio-chat-col">
+              <div id="chat-log" class="chat-log">
+                <div id="chat-empty-state" class="chat-empty">
+                  <div class="empty-badge mono" id="chat-empty-project-badge">Strata</div>
+                  <div class="empty-title" data-i18n="chat_empty_title">Private Distributed Studio</div>
+                  <p class="subtitle" data-i18n="chat_empty_sub">Prompts and code stay on your PC. Swarm peers only process encrypted intermediate layers.</p>
+                  <div class="prompt-suggestions" id="prompt-suggestions">
+                    <button class="suggestion-btn" data-suggest-en="Explain how BitTorrent-style distributed LLM inference works." data-suggest-ru="Объясни простыми словами, как работает распределённый запуск LLM по принципу торрента.">How does distributed AI work?</button>
+                    <button class="suggestion-btn" data-suggest-en="Write a clean async Python script to check HTTP status of a list of URLs." data-suggest-ru="Напиши чистый асинхронный Python-скрипт для проверки доступности списка URL.">Async Python script</button>
+                    <button class="suggestion-btn" data-suggest-en="Review my architecture for a low-latency WebSocket service." data-suggest-ru="Помоги спроектировать архитектуру быстрого WebSocket-сервиса.">WebSocket architecture</button>
                   </div>
                 </div>
-                <div class="composer-right">
-                  <button type="button" id="btn-send" class="send-icon-btn" title="Send">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
-                  </button>
+              </div>
+
+              <!-- Floating Composer -->
+              <div class="chat-composer-wrap">
+                <div class="composer-card">
+                  <div id="chat-attachments" class="composer-attachments hidden"></div>
+                  <input type="file" id="file-attach-input" class="hidden" multiple />
+                  <textarea id="prompt-input" rows="1" placeholder="Ask anything or attach code from your workspace..."></textarea>
+                  <div class="composer-toolbar">
+                    <div class="composer-left" style="position:relative;">
+                      <button type="button" id="btn-attach-ctx" class="composer-icon-btn" title="Attach local file">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                      </button>
+                      <button type="button" id="btn-perm-selector" class="perm-trigger-btn" title="Workspace Permissions">
+                        <span id="perm-trigger-icon" class="perm-icon-slot"></span>
+                        <span id="perm-trigger-label">Auto</span>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7;"><polyline points="6 9 12 15 18 9"/></svg>
+                      </button>
+                      <div id="perm-popover" class="perm-popover hidden">
+                        <div class="perm-popover-title" data-i18n="local_permissions">Workspace Permissions</div>
+                        <div id="perm-options-list" class="perm-options-list"></div>
+                      </div>
+                      <button type="button" id="btn-active-skills-pill" class="composer-skills-pill hidden" title="Active GitHub skills"></button>
+                    </div>
+                    <div class="composer-right">
+                      <button type="button" id="btn-send" class="send-icon-btn" title="Send" aria-label="Send">
+                        <svg id="icon-send-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                        <svg id="icon-send-stop" class="hidden" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
+
+            <!-- Right: Collapsible Local IDE Workspace File Explorer & Code Editor -->
+            <aside id="workspace-pane" class="workspace-pane hidden">
+              <div class="ws-header">
+                <div class="ws-header-left">
+                  <strong data-i18n="ws_explorer">Workspace</strong>
+                  <span id="ws-root-label" class="muted mono truncate"></span>
+                </div>
+                <div class="ws-header-actions">
+                  <button type="button" id="btn-ws-refresh" class="sub-ghost-icon" title="Refresh files">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                  </button>
+                  <button type="button" id="btn-ws-open-os" class="sub-ghost-icon" title="Open in Explorer">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  </button>
+                  <button type="button" id="btn-ws-change-dir" class="btn ghost xs" data-i18n="ws_folder">Folder</button>
+                </div>
+              </div>
+              <div id="ws-tree" class="ws-tree"></div>
+              <div id="ws-editor-wrap" class="ws-editor-wrap hidden">
+                <div class="ws-editor-bar">
+                  <span id="ws-editor-filename" class="mono truncate">file</span>
+                  <div class="ws-editor-actions">
+                    <button type="button" id="btn-ws-attach-file" class="btn secondary xs" data-i18n="ws_attach">+ Context</button>
+                    <button type="button" id="btn-ws-save-file" class="btn primary xs" data-i18n="save">Save</button>
+                  </div>
+                </div>
+                <textarea id="ws-editor-textarea" class="ws-editor-textarea mono" spellcheck="false"></textarea>
+              </div>
+            </aside>
           </div>
         </section>
 
-        <!-- TAB 3: SKILLS -->
+        <!-- TAB 3: GITHUB SKILLS LIBRARY -->
         <section id="tab-skills" class="panel">
           <div class="container">
             <div class="panel-header">
               <div>
-                <h2>Chat Skills</h2>
-                <p class="subtitle">Toggle response styles in one click. Stored locally on your PC only.</p>
+                <h2 data-i18n="skills_title">Skills Library</h2>
+                <p class="subtitle" data-i18n="skills_sub">Search and install real SKILL.md packs directly from GitHub repositories into ~/.strata/skills.</p>
               </div>
               <div class="header-actions">
-                <button id="btn-open-skill-modal" class="btn primary">+ New skill</button>
+                <div class="filter-bar">
+                  <button class="filter-pill active" data-skills-view="discover" data-i18n="skills_tab_discover">GitHub Library</button>
+                  <button class="filter-pill" data-skills-view="installed" data-i18n="skills_tab_installed">Installed</button>
+                </div>
+                <button id="btn-open-skill-modal" class="btn secondary" data-i18n="new_local_skill">+ Local SKILL.md</button>
               </div>
             </div>
-            <div id="skills-grid" class="skills-grid"></div>
+
+            <!-- Direct GitHub Import + Search Bar -->
+            <div class="skills-toolbar">
+              <form id="form-skills-search" class="skills-search-form">
+                <input type="text" id="inp-skills-search" placeholder="Search GitHub skills (e.g. react, python, rust, testing, docker)..." />
+                <button type="submit" class="btn primary" data-i18n="search">Search</button>
+              </form>
+              <form id="form-github-import" class="skills-import-form">
+                <input type="text" id="inp-github-url" placeholder="owner/repo or https://github.com/owner/repo/.../SKILL.md" />
+                <button type="submit" class="btn secondary" data-i18n="connect_github">Import from GitHub</button>
+              </form>
+            </div>
+
+            <!-- Discover View: Curated + Live GitHub Search Results -->
+            <div id="skills-discover-view">
+              <div id="skills-repo-inspector" class="card inspector-card hidden">
+                <div class="inspector-head">
+                  <div>
+                    <div class="inspector-title-row">
+                      <strong id="inspector-repo-name" class="mono"></strong>
+                      <span id="inspector-repo-stars" class="badge"></span>
+                    </div>
+                    <p id="inspector-repo-desc" class="subtitle"></p>
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <a id="inspector-repo-link" href="#" target="_blank" rel="noopener" class="btn ghost xs">GitHub ↗</a>
+                    <button type="button" id="btn-close-inspector" class="close-btn-lg" title="Close">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="inspector-skills-list" class="skills-grid" style="margin-top:12px;"></div>
+              </div>
+
+              <div class="library-section-title" data-i18n="skills_curated_heading">Featured Skill Repositories</div>
+              <div id="skills-curated-grid" class="skills-grid"></div>
+
+              <div id="skills-github-heading" class="library-section-title hidden" style="margin-top:20px;" data-i18n="skills_github_heading">GitHub Search Results</div>
+              <div id="skills-github-grid" class="skills-grid"></div>
+            </div>
+
+            <!-- Installed Skills View -->
+            <div id="skills-installed-view" class="hidden">
+              <div id="skills-installed-grid" class="skills-grid"></div>
+            </div>
           </div>
         </section>
 
-        <!-- TAB 4: PLUGINS -->
+        <!-- TAB 4: INTEGRATIONS -->
         <section id="tab-plugins" class="panel">
           <div class="container">
             <div class="panel-header">
               <div>
-                <h2 data-i18n="plugins_title">Plugins &amp; Integrations</h2>
-                <p class="subtitle" data-i18n="plugins_sub">Extend your local desktop client with P2P discovery, local API, and tools.</p>
+                <h2 data-i18n="plugins_title">Developer Integrations</h2>
+                <p class="subtitle" data-i18n="plugins_sub">Connect IDEs, verify NAT traversal, and inspect active security guards.</p>
               </div>
             </div>
             <div id="plugins-grid" class="skills-grid"></div>
           </div>
         </section>
 
-        <!-- TAB 5: MY NODE -->
+        <!-- TAB 5: MY NODE (Production P2P Node Management — Zero Test/Chaos Tools) -->
         <section id="tab-seeding" class="panel">
           <div class="container">
             <div class="panel-header">
               <div>
                 <h2 data-i18n="node_title">My Node &amp; Contribution</h2>
-                <p class="subtitle" data-i18n="node_sub">Share spare resources and earn quotas for steady uptime.</p>
+                <p class="subtitle" data-i18n="node_sub">Share spare compute layers with the swarm and earn priority quotas for steady uptime.</p>
               </div>
               <div class="header-actions">
+                <button id="btn-resume-node" class="btn primary hidden" data-i18n="resume_node">Start / Rejoin Node</button>
                 <button id="btn-leave-node" class="btn danger-outline" data-i18n="leave_node">Stop / Leave Node</button>
               </div>
             </div>
 
             <div class="summary-strip">
               <div class="summary-item">
-                <span class="summary-label">Nodes online</span>
+                <span class="summary-label" data-i18n="nodes_online">Nodes online</span>
                 <strong id="node-sum-online" class="summary-val mono">0 / 0</strong>
               </div>
               <div class="summary-item">
-                <span class="summary-label">Total quota</span>
+                <span class="summary-label" data-i18n="total_quota">Total quota</span>
                 <strong id="node-sum-credits" class="summary-val mono">0 cr</strong>
               </div>
               <div class="summary-item">
-                <span class="summary-label">Spot-Checks</span>
+                <span class="summary-label" data-i18n="spot_checks">Spot-Checks</span>
                 <strong id="node-sum-audits" class="summary-val mono">0</strong>
               </div>
             </div>
 
             <div class="card">
-              <h3>Resource Limits</h3>
-              <div class="grid-2">
-                <div class="slider-group">
-                  <div class="slider-label">
-                    <span>GPU / CPU Power Limit</span>
-                    <strong id="lbl-power" class="mono">10%</strong>
-                  </div>
-                  <input type="range" id="rng-power" min="5" max="100" step="5" value="10" />
+              <h3 data-i18n="resource_limits">Resource Limits</h3>
+              <div class="slider-group">
+                <div class="slider-label">
+                  <span data-i18n="power_limit_label">GPU / CPU Power Limit</span>
+                  <strong id="lbl-power" class="mono">25%</strong>
                 </div>
-                <div class="slider-group">
-                  <div class="slider-label">
-                    <span>Simulated Latency (test)</span>
-                    <strong id="lbl-latency" class="mono">20 ms</strong>
-                  </div>
-                  <input type="range" id="rng-latency" min="0" max="150" step="5" value="20" />
-                </div>
+                <input type="range" id="rng-power" min="5" max="100" step="5" value="25" />
               </div>
-              <button id="btn-apply-limits" class="btn primary">Apply</button>
+              <button id="btn-apply-limits" class="btn primary" data-i18n="apply">Apply</button>
             </div>
 
             <div class="card table-card">
-              <h3>Network Peers</h3>
+              <h3 data-i18n="network_peers">Network Peers</h3>
               <div class="table-wrap">
                 <table class="seed-table">
                   <thead>
                     <tr>
-                      <th>Node</th>
-                      <th>Layers</th>
-                      <th>Ping</th>
-                      <th>Uptime</th>
-                      <th>Quota</th>
-                      <th>Status</th>
+                      <th data-i18n="col_node">Node</th>
+                      <th data-i18n="col_layers">Layers</th>
+                      <th data-i18n="col_ping">Ping</th>
+                      <th data-i18n="col_uptime">Uptime</th>
+                      <th data-i18n="col_quota">Quota</th>
+                      <th data-i18n="col_status">Status</th>
                     </tr>
                   </thead>
                   <tbody id="seeds-tbody"></tbody>
@@ -351,32 +442,17 @@
               </div>
             </div>
 
-            <details class="dev-details">
-              <summary>Developer &amp; Chaos Testing Tools</summary>
-              <div class="dev-body">
-                <div class="dev-actions">
-                  <button id="btn-chaos" class="btn danger-outline xs">Chaos: kill middle seed</button>
-                  <button id="btn-revive" class="btn secondary xs">Revive all seeds</button>
-                </div>
-                <div class="grid-2" style="margin-top:12px;">
-                  <div class="card">
-                    <h3>Seed Controls</h3>
-                    <div id="dev-seeds-controls" class="dev-seed-list"></div>
-                  </div>
-                  <div class="card">
-                    <h3>Spot-Check Audit Log</h3>
-                    <div id="audit-log" class="audit-list">No audits recorded yet.</div>
-                  </div>
-                </div>
-              </div>
-            </details>
+            <div class="card table-card">
+              <h3 data-i18n="audit_title">Integrity Verification Log</h3>
+              <div id="audit-log" class="audit-list" data-i18n="audit_empty">No Spot-Check verifications recorded yet.</div>
+            </div>
           </div>
         </section>
       </main>
     </div>
   </div>
 
-  <!-- MODAL: Spacious Blurred Settings -->
+  <!-- MODAL: Settings -->
   <div id="modal-settings" class="modal-backdrop blur-backdrop hidden">
     <div class="modal modal-settings-lg">
       <div class="modal-header">
@@ -387,11 +463,11 @@
       </div>
       <div class="settings-layout">
         <aside class="settings-nav">
-          <button class="settings-nav-btn active" data-settings-sec="general">General</button>
-          <button class="settings-nav-btn" data-settings-sec="resources">Resources</button>
-          <button class="settings-nav-btn" data-settings-sec="security">Privacy &amp; Safety</button>
-          <button class="settings-nav-btn" data-settings-sec="inference">Network &amp; P2P</button>
-          <button class="settings-nav-btn" data-settings-sec="api">Local API</button>
+          <button class="settings-nav-btn active" data-settings-sec="general" data-i18n="set_nav_general">General</button>
+          <button class="settings-nav-btn" data-settings-sec="resources" data-i18n="set_nav_resources">Resources</button>
+          <button class="settings-nav-btn" data-settings-sec="security" data-i18n="set_nav_security">Privacy &amp; Safety</button>
+          <button class="settings-nav-btn" data-settings-sec="inference" data-i18n="set_nav_network">Network &amp; P2P</button>
+          <button class="settings-nav-btn" data-settings-sec="api" data-i18n="set_nav_api">Local API</button>
         </aside>
         <div class="settings-content">
           <div id="set-sec-general" class="settings-section active">
@@ -399,7 +475,7 @@
             <label class="field">
               <span data-i18n="set_lang_label">Language</span>
               <select id="set-lang">
-                <option value="en">English (Default)</option>
+                <option value="en">English</option>
                 <option value="ru">Русский</option>
               </select>
             </label>
@@ -409,26 +485,12 @@
             </label>
             <div class="setting-row">
               <div>
-                <div class="setting-title">Minimize to system tray on close</div>
-                <div class="setting-desc">Maintains continuous uptime for the 2.0x quota multiplier</div>
-              </div>
-              <input type="checkbox" id="set-tray" checked />
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">Launch on Windows startup</div>
-                <div class="setting-desc">Quiet background start using daytime resource limits</div>
-              </div>
-              <input type="checkbox" id="set-autostart" />
-            </div>
-            <div class="setting-row">
-              <div>
                 <div class="setting-title" data-i18n="ask_delete_weights_title">Ask to delete weights when leaving node</div>
                 <div class="setting-desc" data-i18n="ask_delete_weights_desc">Show a checkbox to free downloaded layer shards when stopping My Node</div>
               </div>
               <input type="checkbox" id="set-ask-delete-weights" checked />
             </div>
-            <div class="info-box" style="margin-top:14px;">
+            <div class="info-box" style="margin-top:6px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
                 <div>
                   <strong data-i18n="cache_title">Model Weights Cache</strong>
@@ -444,9 +506,9 @@
           </div>
 
           <div id="set-sec-resources" class="settings-section">
-            <h4>Resources &amp; Seeding Schedule</h4>
+            <h4 data-i18n="set_res_title">Resources &amp; Seeding</h4>
             <label class="field">
-              <span>Compute device</span>
+              <span data-i18n="set_device_label">Compute device</span>
               <select id="set-device">
                 <option value="auto">Auto (CUDA / CPU)</option>
                 <option value="cuda">GPU only (CUDA)</option>
@@ -455,8 +517,8 @@
             </label>
             <div class="setting-row">
               <div>
-                <div class="setting-title">Memory limit (VRAM / RAM)</div>
-                <div class="setting-desc">Maximum memory allocated for model layers</div>
+                <div class="setting-title" data-i18n="set_vram_title">Memory budget (VRAM / RAM)</div>
+                <div class="setting-desc" data-i18n="set_vram_desc">Maximum memory allocated for model layers</div>
               </div>
               <div class="inline-range">
                 <input type="range" id="set-vram" min="2" max="24" step="2" value="4" />
@@ -465,85 +527,62 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">Load schedule</div>
-                <div class="setting-desc">Quiet background by day, higher throughput overnight</div>
-              </div>
-              <select id="set-schedule">
-                <option value="auto">Auto (Day 15% / Night 80%)</option>
-                <option value="bg">Background only (10%)</option>
-                <option value="max">Maximum (80%)</option>
-                <option value="paused">Paused</option>
-              </select>
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">Auto-pick scarce layers (--layers auto)</div>
-                <div class="setting-desc">Prioritize scarce layers for the 1.5x scarcity bonus</div>
+                <div class="setting-title" data-i18n="set_auto_slice_title">Auto-pick scarce layers</div>
+                <div class="setting-desc" data-i18n="set_auto_slice_desc">Prioritize scarce layers for the 1.5x scarcity bonus</div>
               </div>
               <input type="checkbox" id="set-auto-slice" checked />
             </div>
           </div>
 
           <div id="set-sec-security" class="settings-section">
-            <h4>Privacy &amp; Model Safety</h4>
+            <h4 data-i18n="set_sec_title">Privacy &amp; Model Safety</h4>
             <div class="setting-row">
               <div>
-                <div class="setting-title">Safe formats only (safetensors / GGUF)</div>
-                <div class="setting-desc">Executable pickle files and trust_remote_code are blocked</div>
+                <div class="setting-title" data-i18n="set_safe_title">Safe formats only (safetensors)</div>
+                <div class="setting-desc" data-i18n="set_safe_desc">Executable pickle files and trust_remote_code are always blocked</div>
               </div>
               <input type="checkbox" checked disabled />
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">Rotate onion route per chat</div>
-                <div class="setting-desc">Reduces cross-session correlation across peers</div>
+                <div class="setting-title" data-i18n="set_rotate_title">Rotate onion route per chat</div>
+                <div class="setting-desc" data-i18n="set_rotate_desc">Reduces cross-session correlation across peers</div>
               </div>
               <input type="checkbox" id="set-rotate-chain" checked />
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-title">Require TEE enclaves by default</div>
-                <div class="setting-desc">Route only through hardware-attested confidential nodes</div>
+                <div class="setting-title" data-i18n="set_tee_title">Require TEE enclaves by default</div>
+                <div class="setting-desc" data-i18n="set_tee_desc">Route only through hardware-attested confidential nodes</div>
               </div>
               <input type="checkbox" id="set-default-tee" />
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">Hide unverified models in lobby</div>
-                <div class="setting-desc">Show only models with verified SHA-256 manifests</div>
-              </div>
-              <input type="checkbox" id="set-verified-only" />
             </div>
           </div>
 
           <div id="set-sec-inference" class="settings-section">
-            <h4>Zero-Server P2P &amp; Generation Defaults</h4>
+            <h4 data-i18n="set_net_title">Zero-Server P2P &amp; Generation Defaults</h4>
             <div class="grid-2">
               <label class="field">
-                <span>Activation compression</span>
+                <span data-i18n="set_dtype_label">Activation transport</span>
                 <select id="set-dtype">
-                  <option value="int8">INT8 (recommended)</option>
-                  <option value="float16">FP16</option>
-                  <option value="float32">FP32</option>
+                  <option value="float16" selected>FP16 (recommended)</option>
+                  <option value="float32">FP32 (exact)</option>
+                  <option value="int8">INT8 (per-token compressed)</option>
                 </select>
               </label>
               <label class="field">
-                <span>Hot-swap failover timeout</span>
-                <select id="set-failover-ms">
-                  <option value="500">500 ms</option>
-                  <option value="1000" selected>1000 ms</option>
-                  <option value="2000">2000 ms</option>
-                </select>
+                <span data-i18n="set_temp_label">Default temperature</span>
+                <input type="number" id="set-temp" value="0.7" min="0" max="2" step="0.1" />
               </label>
             </div>
             <div class="grid-2">
               <label class="field">
-                <span>Default temperature</span>
-                <input type="number" id="set-temp" value="0.7" min="0" max="2" step="0.1" />
+                <span data-i18n="set_rep_label">Repetition penalty</span>
+                <input type="number" id="set-rep" value="1.15" min="1.0" max="2.0" step="0.05" />
               </label>
               <label class="field">
-                <span>Repetition penalty</span>
-                <input type="number" id="set-rep" value="1.15" min="1.0" max="2.0" step="0.05" />
+                <span data-i18n="set_max_tokens_label">Default max tokens</span>
+                <input type="number" id="set-max-tokens" value="256" min="16" max="2048" step="16" />
               </label>
             </div>
             <div class="setting-row">
@@ -555,32 +594,32 @@
             </div>
             <div class="info-box">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <span id="p2p-probe-status">Probe external IP:port via Google STUN &amp; DHT</span>
-                <button type="button" id="btn-probe-p2p" class="btn secondary xs">Run Probe</button>
+                <span id="p2p-probe-status" data-i18n="probe_hint">Probe external IP:port via Google STUN &amp; DHT</span>
+                <button type="button" id="btn-probe-p2p" class="btn secondary xs" data-i18n="run_probe">Run Probe</button>
               </div>
               <code id="p2p-probe-detail" class="hidden"></code>
             </div>
           </div>
 
           <div id="set-sec-api" class="settings-section">
-            <h4>Local OpenAI-Compatible API</h4>
+            <h4 data-i18n="set_api_title">Local OpenAI-Compatible API</h4>
             <div class="setting-row">
               <div>
-                <div class="setting-title">Local API server active</div>
-                <div class="setting-desc">Connect Cursor, VS Code, or Python scripts to your swarm</div>
+                <div class="setting-title" data-i18n="set_api_active">Local API server active</div>
+                <div class="setting-desc" data-i18n="set_api_desc">Connect Cursor, VS Code, or Python OpenAI SDK to your swarm</div>
               </div>
-              <span class="status-badge ready">Enabled</span>
+              <span class="status-badge ready" data-i18n="enabled">Enabled</span>
             </div>
             <div class="info-box">Base URL:<code id="set-api-url">http://127.0.0.1:8080/v1</code></div>
-            <button type="button" id="btn-copy-api-url" class="btn secondary xs" style="align-self:flex-start;">Copy Base URL</button>
+            <button type="button" id="btn-copy-api-url" class="btn secondary xs" style="align-self:flex-start;" data-i18n="copy_base_url">Copy Base URL</button>
           </div>
         </div>
       </div>
       <div class="settings-footer">
-        <button type="button" id="btn-reset-settings" class="btn ghost xs">Reset defaults</button>
+        <button type="button" id="btn-reset-settings" class="btn ghost xs" data-i18n="reset_defaults">Reset defaults</button>
         <div style="display:flex;gap:8px;">
-          <button type="button" class="btn secondary" data-close-modal="modal-settings">Cancel</button>
-          <button type="button" id="btn-save-settings" class="btn primary">Save Changes</button>
+          <button type="button" class="btn secondary" data-close-modal="modal-settings" data-i18n="cancel">Cancel</button>
+          <button type="button" id="btn-save-settings" class="btn primary" data-i18n="save_changes">Save Changes</button>
         </div>
       </div>
     </div>
@@ -590,34 +629,34 @@
   <div id="modal-server" class="modal-backdrop blur-backdrop hidden">
     <div class="modal">
       <div class="modal-header">
-        <h3>New Network Tab</h3>
+        <h3 data-i18n="modal_server_title">New Network Tab</h3>
         <button class="close-btn-lg" data-close-modal="modal-server" title="Close">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
       <div class="modal-tabs">
-        <button id="srv-tab-join" class="modal-tab active">Join by link</button>
-        <button id="srv-tab-create" class="modal-tab">Create P2P (no server)</button>
+        <button id="srv-tab-join" class="modal-tab active" data-i18n="srv_tab_join">Join by link</button>
+        <button id="srv-tab-create" class="modal-tab" data-i18n="srv_tab_create">Create P2P (no server)</button>
       </div>
       <form id="form-add-server" class="modal-body">
-        <div id="srv-create-hint" class="info-box hidden">
-          Creates a private room via <strong>Google STUN + Mainline DHT</strong> with no server or port forwarding. The invite link is copied automatically.
+        <div id="srv-create-hint" class="info-box hidden" data-i18n="srv_create_hint">
+          Creates a private room via Google STUN + Mainline DHT with no server or port forwarding. The invite link is copied automatically.
         </div>
         <label class="field">
-          <span>Network name</span>
+          <span data-i18n="srv_name_label">Network name</span>
           <input type="text" id="inp-srv-name" required placeholder="e.g. Friends or Lab" />
         </label>
         <label id="field-srv-url" class="field">
-          <span>Invite link or tracker URL</span>
+          <span data-i18n="srv_url_label">Invite link or tracker URL</span>
           <input type="text" id="inp-srv-url" required placeholder="strata://dht/friends#key or http://..." />
         </label>
         <label class="field">
-          <span>Secret key (optional)</span>
+          <span data-i18n="srv_secret_label">Secret key (optional)</span>
           <input type="text" id="inp-srv-secret" placeholder="Auto-generated if empty" />
         </label>
         <div class="modal-footer">
-          <button type="button" class="btn secondary" data-close-modal="modal-server">Cancel</button>
-          <button type="submit" id="btn-submit-server" class="btn primary">Connect</button>
+          <button type="button" class="btn secondary" data-close-modal="modal-server" data-i18n="cancel">Cancel</button>
+          <button type="submit" id="btn-submit-server" class="btn primary" data-i18n="connect">Connect</button>
         </div>
       </form>
     </div>
@@ -627,34 +666,34 @@
   <div id="modal-announce" class="modal-backdrop blur-backdrop hidden">
     <div class="modal">
       <div class="modal-header">
-        <h3>Launch Model in Network</h3>
+        <h3 data-i18n="modal_launch_title">Launch Model in Network</h3>
         <button class="close-btn-lg" data-close-modal="modal-announce" title="Close">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
       <form id="form-announce" class="modal-body">
-        <p class="subtitle">The model will appear as "Waiting for peers" so others can join and fill the missing layers.</p>
+        <p class="subtitle" data-i18n="modal_launch_sub">The model will appear as Waiting for peers so others can contribute the remaining layers.</p>
         <label class="field">
-          <span>Model name</span>
-          <input type="text" id="inp-model-name" required placeholder="e.g. Qwen/Qwen2.5-32B-Instruct" />
+          <span data-i18n="model_name_label">HuggingFace model repo</span>
+          <input type="text" id="inp-model-name" required placeholder="e.g. Qwen/Qwen2.5-7B-Instruct" />
         </label>
         <div class="grid-2">
           <label class="field">
-            <span>Architecture</span>
+            <span data-i18n="arch_label">Architecture</span>
             <input type="text" id="inp-model-arch" value="Qwen2ForCausalLM" required />
           </label>
           <label class="field">
-            <span>Layers</span>
-            <input type="number" id="inp-model-layers" value="32" min="2" max="160" required />
+            <span data-i18n="layers_label">Layers</span>
+            <input type="number" id="inp-model-layers" value="28" min="2" max="160" required />
           </label>
         </div>
         <label class="field">
-          <span>Launched by</span>
+          <span data-i18n="launched_by_label">Launched by</span>
           <input type="text" id="inp-model-host" value="@you" />
         </label>
         <div class="modal-footer">
-          <button type="button" class="btn secondary" data-close-modal="modal-announce">Cancel</button>
-          <button type="submit" class="btn primary">Publish</button>
+          <button type="button" class="btn secondary" data-close-modal="modal-announce" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn primary" data-i18n="publish">Publish</button>
         </div>
       </form>
     </div>
@@ -664,50 +703,100 @@
   <div id="modal-recommend" class="modal-backdrop blur-backdrop hidden">
     <div class="modal">
       <div class="modal-header">
-        <h3>Help Launch Model</h3>
+        <h3 data-i18n="modal_rec_title">Help Launch Model</h3>
         <button class="close-btn-lg" data-close-modal="modal-recommend" title="Close">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
       <div class="modal-body">
         <p id="rec-summary" class="subtitle"></p>
         <div class="info-box">
-          <div class="muted" style="margin-bottom:6px;">Run this command to contribute the missing layers:</div>
+          <div class="muted" style="margin-bottom:6px;" data-i18n="rec_run_hint">Run this command to contribute the missing layers:</div>
           <code id="rec-command"></code>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn secondary" data-close-modal="modal-recommend">Close</button>
-          <button type="button" id="btn-copy-rec" class="btn primary">Copy command</button>
+          <button type="button" class="btn secondary" data-close-modal="modal-recommend" data-i18n="close">Close</button>
+          <button type="button" id="btn-copy-rec" class="btn primary" data-i18n="copy_cmd">Copy command</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: New Skill -->
+  <!-- MODAL: Create Local SKILL.md -->
   <div id="modal-skill" class="modal-backdrop blur-backdrop hidden">
     <div class="modal">
       <div class="modal-header">
-        <h3>New Skill</h3>
+        <h3 data-i18n="modal_skill_title">Create Local SKILL.md</h3>
         <button class="close-btn-lg" data-close-modal="modal-skill" title="Close">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
       <form id="form-skill" class="modal-body">
         <label class="field">
-          <span>Name</span>
-          <input type="text" id="inp-skill-name" required placeholder="e.g. Concise Editor" />
+          <span data-i18n="name_label">Name</span>
+          <input type="text" id="inp-skill-name" required placeholder="e.g. rust-async-patterns" />
         </label>
         <label class="field">
-          <span>Category</span>
-          <input type="text" id="inp-skill-tag" value="Custom" />
+          <span data-i18n="desc_label">Description</span>
+          <input type="text" id="inp-skill-desc" placeholder="Short summary of when to apply this skill" />
         </label>
         <label class="field">
-          <span>Instructions</span>
-          <textarea id="inp-skill-prompt" rows="4" required placeholder="Describe tone, rules, and output format..."></textarea>
+          <span data-i18n="tags_label">Tags (comma-separated)</span>
+          <input type="text" id="inp-skill-tags" placeholder="rust, async, backend" />
+        </label>
+        <label class="field">
+          <span>SKILL.md</span>
+          <textarea id="inp-skill-prompt" rows="6" class="mono" required placeholder="# Instructions&#10;Write markdown rules, workflows, and verification checklists..."></textarea>
         </label>
         <div class="modal-footer">
-          <button type="button" class="btn secondary" data-close-modal="modal-skill">Cancel</button>
-          <button type="submit" class="btn primary">Save</button>
+          <button type="button" class="btn secondary" data-close-modal="modal-skill" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn primary" data-i18n="save">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Preview Installed SKILL.md -->
+  <div id="modal-skill-view" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="view-skill-title">SKILL.md</h3>
+        <button class="close-btn-lg" data-close-modal="modal-skill-view" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="view-skill-meta" class="muted mono" style="font-size:11.5px;"></div>
+        <pre id="view-skill-content" class="skill-viewer-pre mono"></pre>
+        <div class="modal-footer">
+          <a id="view-skill-github" href="#" target="_blank" rel="noopener" class="btn secondary hidden">Open on GitHub ↗</a>
+          <button type="button" class="btn primary" data-close-modal="modal-skill-view" data-i18n="close">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: New / Edit Project (Replaces broken window.prompt) -->
+  <div id="modal-project" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modal-project-title">Project</h3>
+        <button class="close-btn-lg" data-close-modal="modal-project" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="form-project" class="modal-body">
+        <label class="field">
+          <span data-i18n="proj_name_label">Project name</span>
+          <input type="text" id="inp-proj-name" required placeholder="e.g. my-service" />
+        </label>
+        <label class="field" id="field-proj-path">
+          <span data-i18n="proj_path_label">Local folder path (for IDE explorer)</span>
+          <input type="text" id="inp-proj-path" class="mono" placeholder="e.g. C:\Projects\my-service" />
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="modal-project" data-i18n="cancel">Cancel</button>
+          <button type="submit" class="btn primary" data-i18n="save">Save</button>
         </div>
       </form>
     </div>
@@ -719,7 +808,7 @@
       <div class="modal-header">
         <h3 data-i18n="leave_node_title">Stop Seed Node?</h3>
         <button class="close-btn-lg" data-close-modal="modal-leave-node" title="Close">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
       <div class="modal-body">

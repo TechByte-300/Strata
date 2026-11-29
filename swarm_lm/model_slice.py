@@ -644,9 +644,9 @@ class HFEdgeModel:
 
     def __init__(
         self,
-        model_name: str = "HuggingFaceTB/SmolLM2-135M-Instruct",
+        model_name: str = "Qwen/Qwen2.5-0.5B-Instruct",
         device: str = "cpu",
-        tensor_dtype: str = "int8",
+        tensor_dtype: str = "float16",
         cache_dir: str | Path | None = None,
     ) -> None:
         from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
@@ -664,8 +664,10 @@ class HFEdgeModel:
             cache_dir=cache_dir,
         )
         config = AutoConfig.from_pretrained(local_dir)
+        self.config = config
         self.tokenizer = AutoTokenizer.from_pretrained(local_dir)
         self.manifest = _build_lightweight_hf_manifest(model_name, config, local_dir)
+        self._eos_token_ids = self._collect_eos_ids(config, self.tokenizer, local_dir)
 
         if weight_map is not None:
             with torch.device("meta"):
@@ -731,9 +733,42 @@ class HFEdgeModel:
         joined = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
         return self.tokenizer.encode(joined, add_special_tokens=True)
 
+    @staticmethod
+    def _collect_eos_ids(config: Any, tokenizer: Any, local_dir: Path) -> set[int]:
+        ids: set[int] = set()
+
+        def _add(val: Any) -> None:
+            if isinstance(val, int):
+                ids.add(val)
+            elif isinstance(val, (list, tuple, set)):
+                for item in val:
+                    if isinstance(item, int):
+                        ids.add(item)
+
+        _add(getattr(tokenizer, "eos_token_id", None))
+        _add(getattr(config, "eos_token_id", None))
+        gen_cfg = local_dir / "generation_config.json"
+        if gen_cfg.exists():
+            try:
+                _add(json.loads(gen_cfg.read_text(encoding="utf-8")).get("eos_token_id"))
+            except Exception:
+                pass
+        for tok_str in ("<|im_end|>", "<|eot_id|>", "<|endoftext|>", "</s>"):
+            try:
+                tid = tokenizer.convert_tokens_to_ids(tok_str)
+                if isinstance(tid, int) and tid >= 0 and tid != getattr(tokenizer, "unk_token_id", -1):
+                    ids.add(tid)
+            except Exception:
+                pass
+        return ids
+
     @property
     def eos_token_id(self) -> int | None:
         return getattr(self.tokenizer, "eos_token_id", None)
+
+    @property
+    def eos_token_ids(self) -> set[int]:
+        return set(self._eos_token_ids)
 
     def decode(self, token_ids: list[int]) -> str:
         return self.tokenizer.decode(token_ids, skip_special_tokens=True)
@@ -848,12 +883,24 @@ class HFLayerSlice:
         position_ids = torch.arange(start_pos, start_pos + seq_len, device=self.device).unsqueeze(0)
         position_embeddings = self.rotary_emb(x, position_ids) if self.rotary_emb is not None else None
 
+        # Explicit 4D causal mask during multi-token prefill guarantees strict autoregressive
+        # attention across all transformers versions and attention backends (eager / sdpa).
+        causal_mask: torch.Tensor | None = None
+        if seq_len > 1:
+            total_kv_len = start_pos + seq_len
+            neg_inf = torch.finfo(self.param_dtype).min
+            mask = torch.full((seq_len, total_kv_len), neg_inf, device=self.device, dtype=self.param_dtype)
+            mask = torch.triu(mask, diagonal=start_pos + 1)
+            causal_mask = mask.unsqueeze(0).unsqueeze(0)
+
         for layer in self.layers:
             params = inspect.signature(layer.forward).parameters
             kwargs: dict[str, object] = {
                 "position_ids": position_ids,
                 "use_cache": True,
             }
+            if causal_mask is not None and "attention_mask" in params:
+                kwargs["attention_mask"] = causal_mask
             if "cache" in params:
                 kwargs["cache"] = cache
             elif "past_key_values" in params:

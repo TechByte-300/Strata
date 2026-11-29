@@ -351,7 +351,16 @@ class SwarmClient:
                             break
 
             # 2. Autoregressive token loop
+            eos_ids: set[int] = set()
+            raw_eos_ids = getattr(self.edge_model, "eos_token_ids", None)
+            if isinstance(raw_eos_ids, (set, list, tuple)):
+                eos_ids.update(int(x) for x in raw_eos_ids if isinstance(x, int))
             eos_id = getattr(self.edge_model, "eos_token_id", None)
+            if isinstance(eos_id, int):
+                eos_ids.add(eos_id)
+            elif isinstance(eos_id, (list, tuple, set)):
+                eos_ids.update(int(x) for x in eos_id if isinstance(x, int))
+
             prev_clean_text = ""
             for step in range(max_new_tokens):
                 logits = self.edge_model.project_logits(hidden[:, -1:, :])[0, 0]
@@ -363,7 +372,7 @@ class SwarmClient:
                     repetition_penalty=repetition_penalty,
                 )
 
-                if eos_id is not None and next_tok == eos_id:
+                if next_tok in eos_ids:
                     break
 
                 generated_tokens.append(next_tok)

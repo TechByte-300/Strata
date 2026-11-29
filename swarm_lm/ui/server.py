@@ -1,9 +1,12 @@
-"""FastAPI server for the SwarmLM v1.0 All-in-One UI + Multi-Server Lobby + Skills + OpenAI API."""
+"""FastAPI server for Strata Desktop: P2P Swarm UI, GitHub Skills Library, Local IDE Workspace, and OpenAI API."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -11,7 +14,7 @@ from typing import Any
 
 import httpx
 import torch
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -33,15 +36,42 @@ from swarm_lm.p2p_discovery import (
     room_infohash,
 )
 from swarm_lm.protocol import ChatMessage, LayerBlock, ModelManifest
+from swarm_lm.skills_hub import (
+    create_local_skill,
+    delete_installed_skill,
+    inspect_github_source,
+    install_github_skill,
+    list_installed_skills,
+    search_github_skills,
+    toggle_installed_skill,
+    update_installed_skill,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
+DEFAULT_HF_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
+
+_IGNORED_WORKSPACE_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".hf_cache",
+    "dist",
+    "build",
+    ".next",
+    "target",
+}
 
 
 class ChatRequest(BaseModel):
     prompt: str | None = None
     messages: list[ChatMessage] | None = None
     system_prompt: str | None = None
-    max_new_tokens: int = 64
+    max_new_tokens: int = 256
     require_tee: bool = False
     spot_check_rate: float = 0.25
     temperature: float = 0.7
@@ -51,24 +81,18 @@ class ChatRequest(BaseModel):
 
 
 class OpenAIChatRequest(BaseModel):
-    model: str = "swarm-lm"
+    model: str = "strata"
     messages: list[ChatMessage]
-    max_tokens: int = 64
+    max_tokens: int = 256
     temperature: float = 0.7
     top_p: float = 0.9
     repetition_penalty: float = 1.15
     stream: bool = False
 
 
-class SeedActionRequest(BaseModel):
-    url: str
-    value: bool = True
-
-
 class SeedConfigRequest(BaseModel):
     url: str
     power_limit_pct: int | None = None
-    latency_ms: float | None = None
 
 
 class ServerCreateRequest(BaseModel):
@@ -84,11 +108,11 @@ class ServerSelectRequest(BaseModel):
 
 class LobbyAnnounceUIRequest(BaseModel):
     name: str
-    architecture: str = "LlamaForCausalLM"
-    num_layers: int = 32
-    hidden_size: int = 2048
-    vocab_size: int = 32000
-    host_label: str = "@вы"
+    architecture: str = "Qwen2ForCausalLM"
+    num_layers: int = 24
+    hidden_size: int = 896
+    vocab_size: int = 151936
+    host_label: str = "@you"
 
 
 class LobbyRecommendUIRequest(BaseModel):
@@ -117,40 +141,150 @@ class NodeStopRequest(BaseModel):
     seed_urls: list[str] | None = None
 
 
+class NodeResumeRequest(BaseModel):
+    seed_urls: list[str] | None = None
+
+
+class SkillInspectRequest(BaseModel):
+    source: str
+
+
+class SkillInstallRequest(BaseModel):
+    source_repo: str
+    source_path: str
+    branch: str = "main"
+    raw_url: str | None = None
+    stars: int | None = None
+
+
+class SkillCreateRequest(BaseModel):
+    name: str
+    description: str = ""
+    content: str
+    tags: list[str] = []
+
+
+class SkillToggleRequest(BaseModel):
+    enabled: bool
+
+
+class WorkspacePathRequest(BaseModel):
+    path: str
+    create_if_missing: bool = False
+
+
+class WorkspaceSaveFileRequest(BaseModel):
+    root: str
+    rel: str
+    content: str
+
+
+def _safe_resolve_under(root: Path, rel: str) -> Path:
+    root_resolved = root.expanduser().resolve()
+    target = (root_resolved / rel).resolve()
+    if target != root_resolved and root_resolved not in target.parents:
+        raise HTTPException(status_code=403, detail="Path escapes workspace root")
+    return target
+
+
+def _scan_workspace_tree(root: Path, max_entries: int = 250) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    if not root.exists() or not root.is_dir():
+        return entries
+
+    def _walk(cur: Path, depth: int) -> None:
+        if depth > 4 or len(entries) >= max_entries:
+            return
+        try:
+            children = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except OSError:
+            return
+        for child in children:
+            if len(entries) >= max_entries:
+                return
+            if child.name in _IGNORED_WORKSPACE_DIRS:
+                continue
+            rel = child.relative_to(root).as_posix()
+            if child.is_dir():
+                entries.append({"name": child.name, "rel": rel, "type": "dir", "depth": depth})
+                _walk(child, depth + 1)
+            else:
+                try:
+                    size = child.stat().st_size
+                except OSError:
+                    size = 0
+                entries.append({"name": child.name, "rel": rel, "type": "file", "depth": depth, "size": size})
+
+    _walk(root, 0)
+    return entries
+
+
 def create_ui_app(
     tracker_url: str = "http://127.0.0.1:5000",
-    mode: str = "demo",
-    hf_model: str = "HuggingFaceTB/SmolLM2-135M-Instruct",
-    tensor_dtype: str = "int8",
+    mode: str = "real",
+    hf_model: str = DEFAULT_HF_MODEL,
+    tensor_dtype: str = "float16",
     secret: str | None = None,
     edge_model_override: EdgeModelInterface | None = None,
     http_client_override: httpx.AsyncClient | None = None,
     cache_dir: str | Path | None = None,
+    skills_dir: str | Path | None = None,
+    github_http_client_override: httpx.AsyncClient | None = None,
+    defer_model_load: bool = False,
+    loading_state: dict[str, Any] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Strata Desktop UI")
+    app = FastAPI(title="Strata Desktop")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    edge_holder: dict[str, EdgeModelInterface | None] = {"model": None}
+    client_holder: dict[str, SwarmClient | None] = {"client": None}
+    shared_http: dict[str, httpx.AsyncClient | None] = {"client": http_client_override}
+    model_status = loading_state if loading_state is not None else {
+        "status": "loading" if defer_model_load else "ready",
+        "model_name": hf_model if mode == "real" else "TinyDemo-6L-Byte",
+        "message": "Loading model..." if defer_model_load else "Ready",
+        "progress": 0 if defer_model_load else 100,
+        "error": None,
+    }
+
+    def _set_edge_model(model: EdgeModelInterface) -> None:
+        edge_holder["model"] = model
+        if client_holder["client"] is None:
+            client_holder["client"] = SwarmClient(
+                client_id="local-user-client",
+                tracker_url=tracker_url,
+                edge_model=model,
+                secret=secret,
+                http_client=http_client_override,
+            )
+        else:
+            client_holder["client"].edge_model = model
+
+    app.state.set_edge_model = _set_edge_model
+
     if edge_model_override is not None:
-        edge_model = edge_model_override
-    else:
+        _set_edge_model(edge_model_override)
+    elif not defer_model_load:
         device = "cuda" if (mode == "real" and torch.cuda.is_available()) else "cpu"
         if mode == "real":
-            edge_model = HFEdgeModel(hf_model, device=device, tensor_dtype=tensor_dtype)
+            _set_edge_model(HFEdgeModel(hf_model, device=device, tensor_dtype=tensor_dtype, cache_dir=cache_dir))
         else:
-            edge_model = TinyEdgeModel(device="cpu", tensor_dtype="float32")
+            _set_edge_model(TinyEdgeModel(device="cpu", tensor_dtype="float32"))
 
-    swarm_client = SwarmClient(
-        client_id="local-user-client",
-        tracker_url=tracker_url,
-        edge_model=edge_model,
-        secret=secret,
-        http_client=http_client_override,
-    )
+    def _get_http() -> httpx.AsyncClient:
+        if client_holder["client"] is not None:
+            return client_holder["client"]._get_client()
+        if shared_http["client"] is None:
+            shared_http["client"] = httpx.AsyncClient(
+                timeout=20.0,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            )
+        return shared_http["client"]
 
     servers: list[dict[str, Any]] = [
         {
             "id": "default",
-            "name": "Приватная сеть" if secret else "Основной рой",
+            "name": "Private Swarm" if secret else "Main Swarm",
             "tracker_url": tracker_url.rstrip("/"),
             "secret": secret,
             "server_type": "private" if secret else "public",
@@ -189,6 +323,17 @@ def create_ui_app(
             "builtin": bool(srv.get("builtin", False)),
             "active": srv["id"] == active_server_state["id"],
         }
+
+    def _require_swarm_client() -> SwarmClient:
+        sc = client_holder["client"]
+        if sc is None:
+            detail = model_status.get("error") or model_status.get("message") or "Model is still loading"
+            raise HTTPException(status_code=503, detail=detail)
+        srv = _active_server()
+        if srv.get("transport") != "dht+stun":
+            sc.tracker_url = srv["tracker_url"]
+            sc.secret = srv["secret"]
+        return sc
 
     @app.get("/")
     async def index() -> FileResponse:
@@ -233,8 +378,9 @@ def create_ui_app(
                 "invite": f"strata://{url}#{sec}" if sec else f"strata://{url}",
                 "builtin": False,
             }
-            swarm_client.tracker_url = srv["tracker_url"]
-            swarm_client.secret = srv["secret"]
+            if client_holder["client"] is not None:
+                client_holder["client"].tracker_url = srv["tracker_url"]
+                client_holder["client"].secret = srv["secret"]
         servers.append(srv)
         active_server_state["id"] = srv_id
         return {
@@ -312,8 +458,9 @@ def create_ui_app(
         if not target:
             raise HTTPException(status_code=404, detail="Server not found")
         active_server_state["id"] = target["id"]
-        swarm_client.tracker_url = target["tracker_url"]
-        swarm_client.secret = target["secret"]
+        if client_holder["client"] is not None:
+            client_holder["client"].tracker_url = target["tracker_url"]
+            client_holder["client"].secret = target["secret"]
         return {
             "active_server": _public_server_view(target),
             "servers": [_public_server_view(s) for s in servers],
@@ -329,8 +476,9 @@ def create_ui_app(
         servers.remove(target)
         if active_server_state["id"] == server_id:
             active_server_state["id"] = servers[0]["id"]
-            swarm_client.tracker_url = servers[0]["tracker_url"]
-            swarm_client.secret = servers[0]["secret"]
+            if client_holder["client"] is not None:
+                client_holder["client"].tracker_url = servers[0]["tracker_url"]
+                client_holder["client"].secret = servers[0]["secret"]
         return {
             "active_server_id": active_server_state["id"],
             "servers": [_public_server_view(s) for s in servers],
@@ -341,7 +489,7 @@ def create_ui_app(
         srv = _active_server()
         if srv.get("transport") == "dht+stun":
             dht_info = p2p_state.get("dht") or {}
-            data = {
+            data: dict[str, Any] = {
                 "online": True,
                 "error": None,
                 "models": [],
@@ -359,7 +507,7 @@ def create_ui_app(
                 },
             }
         else:
-            client = swarm_client._get_client()
+            client = _get_http()
             try:
                 r = await client.get(f"{srv['tracker_url']}/status", headers=_active_headers())
                 r.raise_for_status()
@@ -380,17 +528,24 @@ def create_ui_app(
                     },
                 }
 
-        data["ui_mode"] = mode
-        data["default_dtype"] = edge_model.tensor_dtype
-        data["active_model"] = edge_model.manifest.model_dump()
+        edge_m = edge_holder["model"]
+        data["version"] = "1.0.0"
+        data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
+        data["loading"] = dict(model_status)
+        data["active_model"] = (
+            edge_m.manifest.model_dump()
+            if edge_m is not None
+            else {"model_id": "", "name": model_status.get("model_name") or hf_model}
+        )
         data["active_server"] = _public_server_view(srv)
         data["servers"] = [_public_server_view(s) for s in servers]
+        data["cwd"] = str(Path.cwd())
         return data
 
     @app.post("/api/lobby/announce")
     async def api_lobby_announce(req: LobbyAnnounceUIRequest) -> dict[str, Any]:
         srv = _active_server()
-        client = swarm_client._get_client()
+        client = _get_http()
         digest = hashlib.sha256(f"{req.name}:{req.architecture}:{req.num_layers}".encode("utf-8")).hexdigest()
         manifest = ModelManifest(
             model_id=f"aimodel:{digest[:16]}",
@@ -416,7 +571,7 @@ def create_ui_app(
     @app.post("/api/lobby/recommend")
     async def api_lobby_recommend(req: LobbyRecommendUIRequest) -> dict[str, Any]:
         srv = _active_server()
-        client = swarm_client._get_client()
+        client = _get_http()
         r = await client.post(
             f"{srv['tracker_url']}/recommend_slice",
             json={"model_id": req.model_id, "slice_size": req.slice_size},
@@ -425,14 +580,172 @@ def create_ui_app(
         r.raise_for_status()
         data = r.json()
         secret_flag = f" --secret {srv['secret']}" if srv.get("secret") else ""
+        model_name = hf_model
+        try:
+            st_r = await client.get(f"{srv['tracker_url']}/status", headers=_active_headers())
+            if st_r.status_code == 200:
+                for m in st_r.json().get("models", []):
+                    if m.get("manifest", {}).get("model_id") == req.model_id:
+                        model_name = m["manifest"]["name"]
+                        break
+        except Exception:
+            pass
         data["join_command"] = (
-            f".\\.venv\\Scripts\\python.exe -m swarm_lm.seed_node "
+            f"python -m swarm_lm.seed_node --mode real --hf-model {model_name} "
             f"--tracker {srv['tracker_url']} --layers {data['layer_start']}:{data['layer_end']}{secret_flag}"
         )
         return data
 
+    # ------------------------------------------------------------------
+    # GitHub Skills Library API
+    # ------------------------------------------------------------------
+
+    @app.get("/api/skills/installed")
+    async def api_skills_installed() -> dict[str, Any]:
+        items = list_installed_skills(skills_dir=skills_dir)
+        return {"skills": items, "skills_dir": str(Path(skills_dir) if skills_dir else (Path.home() / ".strata" / "skills"))}
+
+    @app.get("/api/skills/search")
+    async def api_skills_search(q: str = Query(default="")) -> dict[str, Any]:
+        return await search_github_skills(query=q, http_client=github_http_client_override)
+
+    @app.post("/api/skills/inspect_github")
+    async def api_skills_inspect_github(req: SkillInspectRequest) -> dict[str, Any]:
+        try:
+            return await inspect_github_source(req.source, http_client=github_http_client_override)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(status_code=exc.response.status_code, detail=f"GitHub returned {exc.response.status_code}") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"GitHub fetch failed: {exc}") from exc
+
+    @app.post("/api/skills/install")
+    async def api_skills_install(req: SkillInstallRequest) -> dict[str, Any]:
+        try:
+            skill = await install_github_skill(
+                source_repo=req.source_repo,
+                source_path=req.source_path,
+                branch=req.branch,
+                raw_url=req.raw_url,
+                stars=req.stars,
+                skills_dir=skills_dir,
+                http_client=github_http_client_override,
+            )
+            return {"skill": skill}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Skill installation failed: {exc}") from exc
+
+    @app.post("/api/skills/create")
+    async def api_skills_create(req: SkillCreateRequest) -> dict[str, Any]:
+        try:
+            skill = create_local_skill(
+                name=req.name,
+                description=req.description,
+                content=req.content,
+                tags=req.tags,
+                skills_dir=skills_dir,
+            )
+            return {"skill": skill}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/skills/{skill_id}/toggle")
+    async def api_skills_toggle(skill_id: str, req: SkillToggleRequest) -> dict[str, Any]:
+        try:
+            skill = toggle_installed_skill(skill_id, enabled=req.enabled, skills_dir=skills_dir)
+            return {"skill": skill}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/skills/{skill_id}/update")
+    async def api_skills_update(skill_id: str) -> dict[str, Any]:
+        try:
+            skill = await update_installed_skill(
+                skill_id,
+                skills_dir=skills_dir,
+                http_client=github_http_client_override,
+            )
+            return {"skill": skill}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.delete("/api/skills/{skill_id}")
+    async def api_skills_delete(skill_id: str) -> dict[str, Any]:
+        ok = delete_installed_skill(skill_id, skills_dir=skills_dir)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Skill not found")
+        return {"deleted": True, "id": skill_id}
+
+    # ------------------------------------------------------------------
+    # Local Workspace IDE API (Project folders, file explorer, code viewer)
+    # ------------------------------------------------------------------
+
+    @app.post("/api/workspace/validate")
+    async def api_workspace_validate(req: WorkspacePathRequest) -> dict[str, Any]:
+        p = Path(req.path).expanduser().resolve()
+        if not p.exists():
+            if req.create_if_missing:
+                p.mkdir(parents=True, exist_ok=True)
+            else:
+                raise HTTPException(status_code=404, detail=f"Folder does not exist: {p}")
+        if not p.is_dir():
+            raise HTTPException(status_code=422, detail="Path is not a directory")
+        return {"path": str(p), "name": p.name or str(p)}
+
+    @app.post("/api/workspace/open_folder")
+    async def api_workspace_open_folder(req: WorkspacePathRequest) -> dict[str, Any]:
+        p = Path(req.path).expanduser().resolve()
+        if not p.exists() or not p.is_dir():
+            raise HTTPException(status_code=404, detail=f"Folder not found: {p}")
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(p))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(p)])
+            else:
+                subprocess.Popen(["xdg-open", str(p)])
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Could not open folder: {exc}") from exc
+        return {"opened": True, "path": str(p)}
+
+    @app.get("/api/workspace/tree")
+    async def api_workspace_tree(path: str = Query(...)) -> dict[str, Any]:
+        root = Path(path).expanduser().resolve()
+        if not root.exists() or not root.is_dir():
+            raise HTTPException(status_code=404, detail="Workspace directory not found")
+        return {"root": str(root), "entries": _scan_workspace_tree(root)}
+
+    @app.get("/api/workspace/file")
+    async def api_workspace_file(root: str = Query(...), rel: str = Query(...)) -> dict[str, Any]:
+        target = _safe_resolve_under(Path(root), rel)
+        if not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        size = target.stat().st_size
+        if size > 512 * 1024:
+            raise HTTPException(status_code=413, detail="File exceeds 512 KB preview limit")
+        try:
+            content = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"rel": rel, "name": target.name, "size": size, "content": content}
+
+    @app.post("/api/workspace/save_file")
+    async def api_workspace_save_file(req: WorkspaceSaveFileRequest) -> dict[str, Any]:
+        target = _safe_resolve_under(Path(req.root), req.rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(req.content, encoding="utf-8")
+        return {"saved": True, "rel": req.rel, "bytes": len(req.content.encode("utf-8"))}
+
+    # ------------------------------------------------------------------
+    # Distributed Inference & OpenAI-Compatible API
+    # ------------------------------------------------------------------
+
     @app.post("/api/chat")
     async def api_chat(req: ChatRequest) -> StreamingResponse:
+        sc = _require_swarm_client()
         msgs = [m.model_dump() for m in req.messages] if req.messages else None
         if req.system_prompt and req.system_prompt.strip():
             sys_msg = {"role": "system", "content": req.system_prompt.strip()}
@@ -443,7 +756,7 @@ def create_ui_app(
 
         async def _event_stream():
             try:
-                async for ev in swarm_client.generate_stream(
+                async for ev in sc.generate_stream(
                     prompt=None if msgs is not None else req.prompt,
                     messages=msgs,
                     max_new_tokens=req.max_new_tokens,
@@ -462,14 +775,15 @@ def create_ui_app(
 
     @app.post("/v1/chat/completions")
     async def openai_chat_completions(req: OpenAIChatRequest) -> Any:
+        sc = _require_swarm_client()
         msgs = [m.model_dump() for m in req.messages]
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
-        model_name = edge_model.manifest.name
+        model_name = sc.edge_model.manifest.name
 
         if req.stream:
             async def _sse():
-                async for ev in swarm_client.generate_stream(
+                async for ev in sc.generate_stream(
                     messages=msgs,
                     max_new_tokens=req.max_tokens,
                     temperature=req.temperature,
@@ -502,7 +816,7 @@ def create_ui_app(
 
         full_text = ""
         tokens_generated = 0
-        async for ev in swarm_client.generate_stream(
+        async for ev in sc.generate_stream(
             messages=msgs,
             max_new_tokens=req.max_tokens,
             temperature=req.temperature,
@@ -528,36 +842,16 @@ def create_ui_app(
             "usage": {"completion_tokens": tokens_generated},
         }
 
-    @app.post("/api/seed/toggle_offline")
-    async def api_toggle_offline(req: SeedActionRequest) -> dict[str, Any]:
-        client = swarm_client._get_client()
-        r = await client.post(
-            f"{req.url.rstrip('/')}/admin/toggle_offline",
-            params={"offline": req.value},
-            headers=_active_headers(),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    @app.post("/api/seed/toggle_malicious")
-    async def api_toggle_malicious(req: SeedActionRequest) -> dict[str, Any]:
-        client = swarm_client._get_client()
-        r = await client.post(
-            f"{req.url.rstrip('/')}/admin/toggle_malicious",
-            params={"malicious": req.value},
-            headers=_active_headers(),
-        )
-        r.raise_for_status()
-        return r.json()
+    # ------------------------------------------------------------------
+    # Seed Node Resource Limits, Stop/Resume & Model Cache Controls
+    # ------------------------------------------------------------------
 
     @app.post("/api/seed/config")
     async def api_seed_config(req: SeedConfigRequest) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if req.power_limit_pct is not None:
             params["power_limit_pct"] = req.power_limit_pct
-        if req.latency_ms is not None:
-            params["latency_ms"] = req.latency_ms
-        client = swarm_client._get_client()
+        client = _get_http()
         r = await client.post(
             f"{req.url.rstrip('/')}/admin/config",
             params=params,
@@ -578,7 +872,7 @@ def create_ui_app(
     @app.post("/api/node/stop")
     async def api_node_stop(req: NodeStopRequest) -> dict[str, Any]:
         stopped_urls: list[str] = []
-        client = swarm_client._get_client()
+        client = _get_http()
         for url in req.seed_urls or []:
             try:
                 r = await client.post(
@@ -612,6 +906,23 @@ def create_ui_app(
             "cache": cache,
         }
 
+    @app.post("/api/node/resume")
+    async def api_node_resume(req: NodeResumeRequest) -> dict[str, Any]:
+        resumed_urls: list[str] = []
+        client = _get_http()
+        for url in req.seed_urls or []:
+            try:
+                r = await client.post(
+                    f"{url.rstrip('/')}/admin/toggle_offline",
+                    params={"offline": False},
+                    headers=_active_headers(),
+                )
+                if r.status_code < 400:
+                    resumed_urls.append(url)
+            except Exception:
+                pass
+        return {"resumed": True, "resumed_urls": resumed_urls}
+
     return app
 
 
@@ -619,13 +930,13 @@ if __name__ == "__main__":
     import argparse
     import uvicorn
 
-    parser = argparse.ArgumentParser(description="Run SwarmLM v1.0 All-in-One UI")
+    parser = argparse.ArgumentParser(description="Run Strata Desktop UI")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--tracker", default="http://127.0.0.1:5000")
-    parser.add_argument("--mode", choices=["demo", "real"], default="demo")
-    parser.add_argument("--hf-model", default="HuggingFaceTB/SmolLM2-135M-Instruct")
-    parser.add_argument("--dtype", choices=["int8", "float16", "float32"], default="int8")
+    parser.add_argument("--mode", choices=["real", "demo"], default="real")
+    parser.add_argument("--hf-model", default=DEFAULT_HF_MODEL)
+    parser.add_argument("--dtype", choices=["float16", "float32", "int8"], default="float16")
     parser.add_argument("--secret", default=None)
     args = parser.parse_args()
 

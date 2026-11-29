@@ -5,7 +5,7 @@
 #>
 
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "1.0.0",
     [switch]$Sigstore
 )
 
@@ -47,6 +47,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $exePath = Join-Path $distDir "StrataSetup-$Version.exe"
 $csPath = Join-Path $PSScriptRoot "StrataInstaller.cs"
 $iconPath = Join-Path $root "swarm_lm\ui\static\strata-icon.ico"
+$logoPngPath = Join-Path $root "swarm_lm\ui\static\strata-icon.png"
+$manifestPath = Join-Path $PSScriptRoot "StrataInstaller.manifest"
 
 Write-Host "[3/4] Compiling native GUI installer $exePath ..." -ForegroundColor Cyan
 $cscArgs = @(
@@ -60,8 +62,14 @@ $cscArgs = @(
     "/r:System.IO.Compression.dll",
     "/r:System.IO.Compression.FileSystem.dll"
 )
+if (Test-Path $logoPngPath) {
+    $cscArgs += "/resource:$logoPngPath,strata-icon.png"
+}
 if (Test-Path $iconPath) {
     $cscArgs += "/win32icon:$iconPath"
+}
+if (Test-Path $manifestPath) {
+    $cscArgs += "/win32manifest:$manifestPath"
 }
 $cscArgs += $csPath
 & $csc @cscArgs

@@ -16,11 +16,19 @@ from typing import Any
 import torch
 import uvicorn
 
-from swarm_lm.model_slice import HFLayerSlice, TinyLayerSlice
+from swarm_lm.model_slice import (
+    HFEdgeModel,
+    HFLayerSlice,
+    TinyLayerSlice,
+    _model_slug,
+    get_model_cache_dir,
+)
 from swarm_lm.seed_node import SeedRuntime, create_seed_app
 from swarm_lm.single_instance import SingleInstanceGuard, find_free_port
 from swarm_lm.tracker import TrackerState, create_tracker_app
 from swarm_lm.ui.server import create_ui_app
+
+DEFAULT_HF_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 
 
 def _compute_slices(num_layers: int, num_seeds: int, base_latency: float) -> list[tuple[str, int, int, int, bool, float]]:
@@ -39,7 +47,7 @@ def _compute_slices(num_layers: int, num_seeds: int, base_latency: float) -> lis
             mid_start, mid_end = cur, nxt
         cur = nxt
 
-    slices.append((f"seed-{num_seeds + 1}-backup", 5001 + num_seeds, mid_start, mid_end, True, base_latency + 10.0))
+    slices.append((f"seed-{num_seeds + 1}-backup", 5001 + num_seeds, mid_start, mid_end, True, base_latency))
     return slices
 
 
@@ -52,11 +60,11 @@ class InProcessCluster:
         host: str = "127.0.0.1",
         tracker_port: int = 5000,
         ui_port: int = 8080,
-        mode: str = "demo",
-        hf_model: str = "HuggingFaceTB/SmolLM2-135M-Instruct",
+        mode: str = "real",
+        hf_model: str = DEFAULT_HF_MODEL,
         num_seeds: int = 3,
-        latency_ms: float = 20.0,
-        dtype: str = "int8",
+        latency_ms: float = 0.0,
+        dtype: str = "float16",
         db_path: Path | None = None,
         secret: str | None = None,
     ) -> None:
@@ -69,7 +77,7 @@ class InProcessCluster:
         self.mode = mode
         self.hf_model = hf_model
         self.num_seeds = max(1, num_seeds)
-        self.latency_ms = latency_ms
+        self.latency_ms = max(0.0, latency_ms)
         self.dtype = dtype
         self.db_path = db_path
         self.secret = secret
@@ -80,6 +88,13 @@ class InProcessCluster:
         self._tracker_state: TrackerState | None = None
         self._error: BaseException | None = None
         self._ready_event = threading.Event()
+        self.loading_state: dict[str, Any] = {
+            "status": "loading" if mode == "real" else "ready",
+            "model_name": hf_model if mode == "real" else "TinyDemo-6L-Byte",
+            "message": "Initializing P2P node..." if mode == "real" else "Ready",
+            "progress": 0 if mode == "real" else 100,
+            "error": None,
+        }
 
     @property
     def tracker_url(self) -> str:
@@ -102,17 +117,100 @@ class InProcessCluster:
         srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
         return srv
 
+    async def _boot_real_model_and_seeds(
+        self,
+        ui_app: Any,
+        tasks: list[asyncio.Task[Any]],
+        used_ports: set[int],
+    ) -> None:
+        """Download/load real HuggingFace edge + layer slices in background so the desktop UI opens instantly."""
+        try:
+            self.loading_state.update(
+                status="loading",
+                progress=10,
+                message=f"Fetching model config for {self.hf_model}...",
+                error=None,
+            )
+
+            def _fetch_num_layers() -> int:
+                from huggingface_hub import hf_hub_download
+                from transformers import AutoConfig
+
+                local_dir = get_model_cache_dir() / _model_slug(self.hf_model)
+                local_dir.mkdir(parents=True, exist_ok=True)
+                cfg_path = hf_hub_download(
+                    repo_id=self.hf_model,
+                    filename="config.json",
+                    local_dir=str(local_dir),
+                )
+                cfg = AutoConfig.from_pretrained(Path(cfg_path).parent)
+                return int(cfg.num_hidden_layers)
+
+            num_layers = await asyncio.to_thread(_fetch_num_layers)
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+
+            self.loading_state.update(
+                progress=30,
+                message=f"Loading edge tokenizer & embeddings ({self.hf_model})...",
+            )
+            edge_model = await asyncio.to_thread(
+                HFEdgeModel,
+                self.hf_model,
+                device=device,
+                tensor_dtype=self.dtype,
+            )
+            ui_app.state.set_edge_model(edge_model)
+
+            slices = _compute_slices(num_layers, self.num_seeds, self.latency_ms)
+            total_slices = len(slices)
+
+            for idx, (node_id, pref_port, start_l, end_l, tee, lat) in enumerate(slices, start=1):
+                self.loading_state.update(
+                    progress=30 + int((idx / max(1, total_slices)) * 65),
+                    message=f"Loading shard {idx}/{total_slices}: layers [{start_l}..{end_l})...",
+                )
+                port = find_free_port(self.host, pref_port)
+                while port in used_ports:
+                    port = find_free_port(self.host, port + 1)
+                used_ports.add(port)
+
+                layer_slice = await asyncio.to_thread(
+                    HFLayerSlice,
+                    self.hf_model,
+                    start_l,
+                    end_l,
+                    device=device,
+                )
+                rt = SeedRuntime(
+                    node_id=node_id,
+                    url=f"http://127.0.0.1:{port}",
+                    tracker_url=self.tracker_url,
+                    layer_slice=layer_slice,
+                    latency_ms=lat,
+                    tee_enabled=tee,
+                    secret=self.secret,
+                )
+                seed_srv = self._make_server(create_seed_app(rt), port)
+                self._servers.append(seed_srv)
+                tasks.append(asyncio.create_task(seed_srv.serve()))
+
+            self.loading_state.update(
+                status="ready",
+                progress=100,
+                message="Ready",
+                error=None,
+            )
+            print(f"[Strata] Real model ready: {self.hf_model} ({num_layers} layers, dtype={self.dtype}, device={device})")
+        except BaseException as exc:
+            self.loading_state.update(
+                status="error",
+                progress=0,
+                message=f"Model load failed: {exc}",
+                error=str(exc),
+            )
+            print(f"[Strata] Failed to load model {self.hf_model}: {exc}")
+
     async def _run_all(self) -> None:
-        if self.mode == "real":
-            from huggingface_hub import hf_hub_download
-            from transformers import AutoConfig
-
-            cfg_path = hf_hub_download(repo_id=self.hf_model, filename="config.json")
-            cfg = AutoConfig.from_pretrained(Path(cfg_path).parent)
-            num_layers = int(cfg.num_hidden_layers)
-        else:
-            num_layers = 6
-
         self._tracker_state = TrackerState(db_path=self.db_path, secret=self.secret)
         tracker_app = create_tracker_app(self._tracker_state)
         tracker_srv = self._make_server(tracker_app, self.tracker_port)
@@ -126,9 +224,36 @@ class InProcessCluster:
                 break
             await asyncio.sleep(0.05)
 
-        device = "cuda" if (self.mode == "real" and torch.cuda.is_available()) else "cpu"
-        slices = _compute_slices(num_layers, self.num_seeds, self.latency_ms)
         used_ports = {self.tracker_port, self.ui_port}
+
+        if self.mode == "real":
+            # Start UI server IMMEDIATELY so native desktop window opens in <1s while shards load
+            ui_app = create_ui_app(
+                tracker_url=self.tracker_url,
+                mode="real",
+                hf_model=self.hf_model,
+                tensor_dtype=self.dtype,
+                secret=self.secret,
+                defer_model_load=True,
+                loading_state=self.loading_state,
+            )
+            ui_srv = self._make_server(ui_app, self.ui_port)
+            self._servers.append(ui_srv)
+            tasks.append(asyncio.create_task(ui_srv.serve()))
+
+            for _ in range(60):
+                if ui_srv.started:
+                    break
+                await asyncio.sleep(0.05)
+
+            self._ready_event.set()
+            tasks.append(asyncio.create_task(self._boot_real_model_and_seeds(ui_app, tasks, used_ports)))
+            await asyncio.gather(*tasks, return_exceptions=True)
+            return
+
+        # Test/synthetic demo mode (synchronous startup for unit tests)
+        num_layers = 6
+        slices = _compute_slices(num_layers, self.num_seeds, self.latency_ms)
 
         for node_id, pref_port, start_l, end_l, tee, lat in slices:
             port = find_free_port(self.host, pref_port)
@@ -136,13 +261,7 @@ class InProcessCluster:
                 port = find_free_port(self.host, port + 1)
             used_ports.add(port)
 
-            if self.mode == "real":
-                layer_slice: TinyLayerSlice | HFLayerSlice = HFLayerSlice(
-                    self.hf_model, start_l, end_l, device=device
-                )
-            else:
-                layer_slice = TinyLayerSlice(start_l, end_l, device="cpu")
-
+            layer_slice = TinyLayerSlice(start_l, end_l, device="cpu")
             rt = SeedRuntime(
                 node_id=node_id,
                 url=f"http://127.0.0.1:{port}",
@@ -158,10 +277,11 @@ class InProcessCluster:
 
         ui_app = create_ui_app(
             tracker_url=self.tracker_url,
-            mode=self.mode,
+            mode="demo",
             hf_model=self.hf_model,
             tensor_dtype=self.dtype,
             secret=self.secret,
+            loading_state=self.loading_state,
         )
         ui_srv = self._make_server(ui_app, self.ui_port)
         self._servers.append(ui_srv)
@@ -222,13 +342,13 @@ class InProcessCluster:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Launch Strata Desktop / single-process P2P cluster")
-    parser.add_argument("--mode", choices=["demo", "real"], default="demo")
-    parser.add_argument("--hf-model", default="HuggingFaceTB/SmolLM2-135M-Instruct")
+    parser.add_argument("--mode", choices=["real", "demo"], default="real")
+    parser.add_argument("--hf-model", default=DEFAULT_HF_MODEL)
     parser.add_argument("--num-seeds", type=int, default=3, help="Number of primary layer segments")
-    parser.add_argument("--latency-ms", type=float, default=20.0)
+    parser.add_argument("--latency-ms", type=float, default=0.0)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--ui-port", type=int, default=8080)
-    parser.add_argument("--dtype", choices=["int8", "float16", "float32"], default="int8")
+    parser.add_argument("--dtype", choices=["float16", "float32", "int8"], default="float16")
     parser.add_argument("--db", default="tracker_state.db", help="SQLite DB for tracker quotas")
     parser.add_argument("--secret", default=None, help="Optional X-Swarm-Secret room key")
     parser.add_argument(
@@ -267,7 +387,7 @@ def main() -> None:
     )
 
     try:
-        print(f"[Strata] Starting in-process cluster (Tracker :{cluster.tracker_port}, UI :{cluster.ui_port}) ...")
+        print(f"[Strata] Starting in-process cluster (Tracker :{cluster.tracker_port}, UI :{cluster.ui_port}, model={args.hf_model}) ...")
         cluster.start(timeout_sec=30.0)
         print(f"[Strata] Ready at {cluster.ui_url} (PID={os.getpid()})")
 

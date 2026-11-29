@@ -1,11 +1,20 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Strata Setup")]
+[assembly: AssemblyDescription("Strata — P2P Distributed LLM Swarm & Dev Studio Installer")]
+[assembly: AssemblyCompany("Strata Contributors")]
+[assembly: AssemblyProduct("Strata Desktop")]
+[assembly: AssemblyCopyright("Copyright (c) Strata Contributors (MIT License)")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
 
 namespace StrataInstaller
 {
@@ -23,38 +32,85 @@ namespace StrataInstaller
 
         public InstallerForm()
         {
-            Text = "Strata 0.1.6 Setup";
+            Text = "Strata 1.0.0 Setup";
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
-            ClientSize = new Size(520, 390);
+            ClientSize = new Size(540, 420);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(18, 20, 24);
-            ForeColor = Color.FromArgb(230, 235, 242);
+            BackColor = Color.FromArgb(17, 18, 22);
+            ForeColor = Color.FromArgb(236, 238, 242);
             Font = new Font("Segoe UI", 9.5f);
+
+            // Branded Header Panel with Strata Logo
+            var headerPanel = new Panel
+            {
+                Location = new Point(0, 0),
+                Size = new Size(540, 88),
+                BackColor = Color.FromArgb(22, 24, 29)
+            };
+
+            var logoBox = new PictureBox
+            {
+                Location = new Point(22, 18),
+                Size = new Size(52, 52),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Color.Transparent
+            };
+            try
+            {
+                var asm = Assembly.GetExecutingAssembly();
+                using (var logoStream = asm.GetManifestResourceStream("strata-icon.png"))
+                {
+                    if (logoStream != null)
+                    {
+                        using (var srcImg = Image.FromStream(logoStream))
+                        {
+                            var bmp = new Bitmap(104, 104);
+                            using (var g = Graphics.FromImage(bmp))
+                            {
+                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                g.SmoothingMode = SmoothingMode.HighQuality;
+                                g.DrawImage(srcImg, 0, 0, 104, 104);
+                            }
+                            logoBox.Image = bmp;
+                        }
+                    }
+                }
+            }
+            catch { }
 
             var title = new Label
             {
-                Text = "Install Strata Desktop",
-                Font = new Font("Segoe UI Semibold", 15f),
-                Location = new Point(24, 20),
+                Text = "Install Strata",
+                Font = new Font("Segoe UI Semibold", 15.5f),
+                Location = new Point(88, 18),
                 AutoSize = true,
                 ForeColor = Color.White
             };
 
             var subtitle = new Label
             {
-                Text = "Decentralized P2P distributed LLM client (v0.1.6)",
+                Text = "P2P Distributed LLM Swarm & Dev Studio (v1.0.0)",
                 Font = new Font("Segoe UI", 9f),
-                Location = new Point(25, 50),
+                Location = new Point(90, 49),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(145, 155, 170)
+                ForeColor = Color.FromArgb(150, 158, 172)
             };
+
+            var accentBar = new Panel
+            {
+                Location = new Point(0, 86),
+                Size = new Size(540, 2),
+                BackColor = Color.FromArgb(224, 90, 58)
+            };
+
+            headerPanel.Controls.AddRange(new Control[] { logoBox, title, subtitle, accentBar });
 
             var pathLbl = new Label
             {
                 Text = "Installation folder:",
-                Location = new Point(24, 86),
+                Location = new Point(24, 106),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(170, 178, 190)
             };
@@ -62,9 +118,9 @@ namespace StrataInstaller
             _pathBox = new TextBox
             {
                 Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Strata"),
-                Location = new Point(24, 108),
-                Size = new Size(388, 26),
-                BackColor = Color.FromArgb(28, 32, 40),
+                Location = new Point(24, 128),
+                Size = new Size(406, 26),
+                BackColor = Color.FromArgb(26, 29, 36),
                 ForeColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle
             };
@@ -72,13 +128,13 @@ namespace StrataInstaller
             var browseBtn = new Button
             {
                 Text = "Browse...",
-                Location = new Point(420, 107),
-                Size = new Size(76, 26),
+                Location = new Point(438, 127),
+                Size = new Size(78, 26),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(35, 40, 50),
+                BackColor = Color.FromArgb(35, 39, 48),
                 ForeColor = Color.White
             };
-            browseBtn.FlatAppearance.BorderColor = Color.FromArgb(55, 62, 76);
+            browseBtn.FlatAppearance.BorderColor = Color.FromArgb(60, 67, 82);
             browseBtn.Click += (s, e) =>
             {
                 using (var dlg = new FolderBrowserDialog())
@@ -93,7 +149,7 @@ namespace StrataInstaller
             {
                 Text = "Create Desktop shortcut",
                 Checked = true,
-                Location = new Point(24, 144),
+                Location = new Point(24, 164),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(215, 222, 232)
             };
@@ -102,7 +158,7 @@ namespace StrataInstaller
             {
                 Text = "Launch Strata after installation",
                 Checked = true,
-                Location = new Point(220, 144),
+                Location = new Point(226, 164),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(215, 222, 232)
             };
@@ -110,15 +166,15 @@ namespace StrataInstaller
             _statusLbl = new Label
             {
                 Text = "Ready to install. No administrator privileges required.",
-                Location = new Point(24, 180),
-                Size = new Size(472, 20),
-                ForeColor = Color.FromArgb(145, 155, 170)
+                Location = new Point(24, 200),
+                Size = new Size(492, 20),
+                ForeColor = Color.FromArgb(150, 158, 172)
             };
 
             _progress = new ProgressBar
             {
-                Location = new Point(24, 204),
-                Size = new Size(472, 10),
+                Location = new Point(24, 224),
+                Size = new Size(492, 10),
                 Style = ProgressBarStyle.Continuous,
                 Minimum = 0,
                 Maximum = 100
@@ -126,12 +182,12 @@ namespace StrataInstaller
 
             _logBox = new TextBox
             {
-                Location = new Point(24, 224),
-                Size = new Size(472, 102),
+                Location = new Point(24, 244),
+                Size = new Size(492, 110),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(13, 15, 19),
+                BackColor = Color.FromArgb(12, 14, 18),
                 ForeColor = Color.FromArgb(165, 175, 190),
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Consolas", 8.5f)
@@ -140,23 +196,23 @@ namespace StrataInstaller
             _cancelBtn = new Button
             {
                 Text = "Cancel",
-                Location = new Point(314, 342),
-                Size = new Size(86, 32),
+                Location = new Point(332, 370),
+                Size = new Size(88, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(30, 34, 42),
                 ForeColor = Color.FromArgb(210, 216, 226)
             };
-            _cancelBtn.FlatAppearance.BorderColor = Color.FromArgb(55, 62, 76);
+            _cancelBtn.FlatAppearance.BorderColor = Color.FromArgb(60, 67, 82);
             _cancelBtn.Click += (s, e) => Close();
 
             _installBtn = new Button
             {
                 Text = "Install",
-                Location = new Point(408, 342),
+                Location = new Point(428, 370),
                 Size = new Size(88, 32),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(228, 233, 242),
-                ForeColor = Color.FromArgb(16, 18, 22),
+                BackColor = Color.FromArgb(236, 238, 242),
+                ForeColor = Color.FromArgb(17, 18, 22),
                 Font = new Font("Segoe UI Semibold", 9.5f)
             };
             _installBtn.FlatAppearance.BorderSize = 0;
@@ -164,7 +220,7 @@ namespace StrataInstaller
 
             Controls.AddRange(new Control[]
             {
-                title, subtitle, pathLbl, _pathBox, browseBtn,
+                headerPanel, pathLbl, _pathBox, browseBtn,
                 _desktopChk, _launchChk, _statusLbl, _progress, _logBox,
                 _cancelBtn, _installBtn
             });

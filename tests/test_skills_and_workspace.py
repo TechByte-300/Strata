@@ -1,0 +1,186 @@
+"""Tests for GitHub Skills Library, Local IDE Workspace API, Node Resume, and Per-Token INT8 Outlier Resilience."""
+
+from pathlib import Path
+
+import httpx
+import pytest
+import torch
+import torch.nn.functional as F
+
+from swarm_lm.crypto import deserialize_tensor, serialize_tensor
+from swarm_lm.model_slice import TinyEdgeModel
+from swarm_lm.skills_hub import parse_github_target, parse_skill_markdown
+from swarm_lm.ui.server import create_ui_app
+from tests.conftest import build_test_swarm
+
+
+def test_per_token_int8_survives_massive_activation_outlier():
+    """Real LLMs (Qwen/Llama/SmolLM) have huge outliers in single tokens (e.g. BOS); per-token INT8 must preserve other tokens."""
+    torch.manual_seed(7)
+    x = torch.randn(1, 16, 128, dtype=torch.float32) * 0.25
+    # Inject a 500x outlier in token 0 (typical LLM BOS/sink activation spike)
+    x[0, 0, 5] = 500.0
+
+    b64, shape, dt = serialize_tensor(x, dtype="int8")
+    assert dt == "int8"
+    rec = deserialize_tensor(b64, shape, dtype="int8")
+
+    # Tokens 1..15 must remain accurate (> 0.998 cosine similarity), NOT crushed to zero!
+    orig_rest = x[:, 1:, :].reshape(1, -1)
+    rec_rest = rec[:, 1:, :].reshape(1, -1)
+    cos_sim = float(F.cosine_similarity(orig_rest, rec_rest).item())
+    assert cos_sim > 0.998
+
+
+def test_parse_github_target_and_skill_markdown():
+    t1 = parse_github_target("anthropics/skills")
+    assert t1["kind"] == "repo"
+    assert t1["owner"] == "anthropics"
+    assert t1["repo"] == "skills"
+
+    t2 = parse_github_target("https://github.com/vercel-labs/agent-skills/blob/main/skills/react/SKILL.md")
+    assert t2["kind"] == "file"
+    assert t2["branch"] == "main"
+    assert t2["subpath"] == "skills/react/SKILL.md"
+
+    parsed = parse_skill_markdown(
+        "---\nname: Rust Async\ndescription: Clean Tokio patterns\ntags: [rust, async]\n---\n\nAlways cancel tasks cleanly.\n"
+    )
+    assert parsed["name"] == "Rust Async"
+    assert parsed["description"] == "Clean Tokio patterns"
+    assert parsed["tags"] == ["rust", "async"]
+    assert "Always cancel tasks cleanly." in parsed["body"]
+
+
+@pytest.mark.asyncio
+async def test_github_skills_library_and_workspace_ide_api(tmp_path: Path):
+    _tracker, runtimes, _swarm_client, http_client = await build_test_swarm()
+
+    def github_mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.github.com/search/repositories" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "full_name": "acme/dev-skills",
+                            "name": "dev-skills",
+                            "description": "Real engineering SKILL.md pack",
+                            "topics": ["python", "skills"],
+                            "stargazers_count": 420,
+                            "default_branch": "main",
+                            "html_url": "https://github.com/acme/dev-skills",
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/repos/acme/dev-skills"):
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": "acme/dev-skills",
+                    "description": "Real engineering SKILL.md pack",
+                    "stargazers_count": 420,
+                    "default_branch": "main",
+                },
+            )
+        if "/repos/acme/dev-skills/git/trees/main" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "tree": [
+                        {"path": "skills/python-perf/SKILL.md", "type": "blob"},
+                        {"path": "README.md", "type": "blob"},
+                    ]
+                },
+            )
+        if "raw.githubusercontent.com/acme/dev-skills/main/skills/python-perf/SKILL.md" in url:
+            return httpx.Response(
+                200,
+                text="---\nname: Python Perf\ndescription: Profile before optimizing\ntags: [python, perf]\n---\n\nUse cProfile first.\n",
+            )
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    gh_client = httpx.AsyncClient(transport=httpx.MockTransport(github_mock_handler))
+    skills_dir = tmp_path / "skills"
+    ws_dir = tmp_path / "project"
+    ws_dir.mkdir()
+    (ws_dir / "main.py").write_text("print('hello strata')\n", encoding="utf-8")
+
+    try:
+        ui_app = create_ui_app(
+            tracker_url="http://tracker.local:5000",
+            mode="demo",
+            edge_model_override=TinyEdgeModel(device="cpu", seed=42),
+            http_client_override=http_client,
+            cache_dir=tmp_path / "cache",
+            skills_dir=skills_dir,
+            github_http_client_override=gh_client,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ui_app), base_url="http://ui.local"
+        ) as ui_client:
+            # 1. Search GitHub skills library
+            sr = (await ui_client.get("/api/skills/search", params={"q": "python"})).json()
+            assert any(r["repo"] == "acme/dev-skills" for r in sr["github"])
+
+            # 2. Inspect repo discovers SKILL.md
+            insp = (
+                await ui_client.post("/api/skills/inspect_github", json={"source": "https://github.com/acme/dev-skills"})
+            ).json()
+            assert len(insp["skills"]) == 1
+            sk_info = insp["skills"][0]
+            assert sk_info["path"] == "skills/python-perf/SKILL.md"
+
+            # 3. Install skill to disk
+            inst = (
+                await ui_client.post(
+                    "/api/skills/install",
+                    json={
+                        "source_repo": "acme/dev-skills",
+                        "source_path": sk_info["path"],
+                        "branch": "main",
+                        "raw_url": sk_info["raw_url"],
+                        "stars": 420,
+                    },
+                )
+            ).json()
+            skill_id = inst["skill"]["id"]
+            assert inst["skill"]["name"] == "Python Perf"
+            assert (skills_dir / skill_id / "SKILL.md").exists()
+
+            # 4. Toggle & uninstall
+            tog = (await ui_client.post(f"/api/skills/{skill_id}/toggle", json={"enabled": False})).json()
+            assert tog["skill"]["enabled"] is False
+            rem = (await ui_client.delete(f"/api/skills/{skill_id}")).json()
+            assert rem["deleted"] is True
+
+            # 5. Workspace IDE tree, read, save, and path traversal block
+            tree = (await ui_client.get("/api/workspace/tree", params={"path": str(ws_dir)})).json()
+            assert any(e["rel"] == "main.py" for e in tree["entries"])
+
+            fget = (await ui_client.get("/api/workspace/file", params={"root": str(ws_dir), "rel": "main.py"})).json()
+            assert "hello strata" in fget["content"]
+
+            fsave = (
+                await ui_client.post(
+                    "/api/workspace/save_file",
+                    json={"root": str(ws_dir), "rel": "main.py", "content": "print('updated')\n"},
+                )
+            ).json()
+            assert fsave["saved"] is True
+            assert (ws_dir / "main.py").read_text(encoding="utf-8") == "print('updated')\n"
+
+            escape_resp = await ui_client.get("/api/workspace/file", params={"root": str(ws_dir), "rel": "../secret.txt"})
+            assert escape_resp.status_code == 403
+
+            # 6. Node stop & resume roundtrip
+            await ui_client.post("/api/node/stop", json={"delete_weights": False, "seed_urls": ["http://seed1.local:5001"]})
+            assert runtimes["seed-1"].offline is True
+            res = (await ui_client.post("/api/node/resume", json={"seed_urls": ["http://seed1.local:5001"]})).json()
+            assert res["resumed"] is True
+            assert runtimes["seed-1"].offline is False
+    finally:
+        await gh_client.aclose()
+        await http_client.aclose()

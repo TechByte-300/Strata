@@ -1,29 +1,35 @@
+/* Strata Desktop v1.0 — P2P Distributed LLM Swarm + Local IDE Workspace + GitHub Skills Library */
+
 let lastStatus = null;
 let chatHistory = [];
 let activeTab = "lobby";
 let lobbyFilter = "all";
 let lastRecommendCmd = "";
+let activeAbortController = null;
+let installedSkills = [];
+let skillsView = "discover";
+let wsOpen = false;
+let wsCurrentFileRel = null;
+let serverCwd = "";
 
-const SKILLS_STORAGE_KEY = "swarmlm_local_skills_v1";
-const SETTINGS_STORAGE_KEY = "swarmlm_settings_v1";
+const SETTINGS_STORAGE_KEY = "strata_settings_v2";
+const PROJECTS_KEY = "strata_projects_v2";
+
 const DEFAULT_SETTINGS = {
   lang: "en",
   nickname: "@you",
-  tray: true,
-  autostart: false,
   device: "auto",
   vramGb: 4,
-  schedule: "auto",
   autoSlice: true,
   rotateChain: true,
   defaultTee: false,
-  verifiedOnly: false,
-  dtype: "int8",
-  failoverMs: 1000,
+  dtype: "float16",
   temp: 0.7,
   rep: 1.15,
+  maxTokens: 256,
   dht: true,
   askDeleteWeights: true,
+  permissionMode: "auto",
 };
 
 const I18N = {
@@ -31,159 +37,337 @@ const I18N = {
     invite: "Invite",
     sec_workspace: "Workspace",
     sec_extensions: "Extensions",
-    sec_system: "Node",
+    sec_system: "P2P Node",
     nav_models: "Models",
-    nav_chat: "Chat",
-    nav_skills: "Skills",
-    nav_plugins: "Plugins",
+    nav_chat: "Studio & Chat",
+    nav_skills: "Skills Library",
+    nav_plugins: "Integrations",
     nav_node: "My Node",
+    new_chat: "New chat",
+    projects: "Projects",
     settings: "Settings",
-    set_general_title: "Profile & System",
-    set_lang_label: "Language",
-    set_nick_label: "Display name in lobby",
+    retry: "Retry",
+    sum_peers: "Peers online",
+    sum_ready: "Ready models",
+    sum_waiting: "Waiting for peers",
     models_title: "Models in this network",
-    models_sub: "Pick a ready model to chat or help launch a waiting one.",
+    models_sub: "Pick a ready model to chat or contribute layers to launch a waiting one.",
     launch_model: "+ Launch model",
     filter_all: "All",
     filter_ready: "Ready",
     filter_waiting: "Waiting",
-    sum_peers: "Peers online",
-    sum_ready: "Ready models",
-    sum_waiting: "Waiting for peers",
     ready_badge: "Ready to chat",
     waiting_badge: "Waiting for peers",
-    open_chat: "Open chat",
-    help_launch: "Help launch",
+    open_chat: "Open Studio",
+    help_launch: "Contribute layers",
+    ide_files: "Files",
     chat_params: "Parameters",
-    new_chat: "New chat",
+    route_label: "Route:",
+    route_pending: "Will build on first message",
+    tee_only: "TEE only",
+    tokens_label: "Tokens",
+    chat_empty_title: "Private Distributed Studio",
+    chat_empty_sub: "Prompts and code stay on your PC. Swarm peers only process encrypted intermediate layers.",
+    chat_placeholder: "Ask anything or attach files from your workspace...",
     send: "Send",
-    chat_placeholder: "Type a message...",
-    all_skills: "All skills →",
-    skills_title: "Chat Skills",
-    skills_sub: "Toggle response styles in one click. Stored locally on your PC only.",
-    new_skill: "+ New skill",
-    plugins_title: "Plugins & Integrations",
-    plugins_sub: "Extend your local desktop client with P2P discovery, local API, and tools.",
+    stop: "Stop generation",
+    local_permissions: "Workspace Permissions",
+    ws_explorer: "Workspace",
+    ws_folder: "Folder",
+    ws_attach: "+ Context",
+    save: "Save",
+    skills_title: "Skills Library",
+    skills_sub: "Search and install real SKILL.md packs directly from GitHub repositories into ~/.strata/skills.",
+    skills_tab_discover: "GitHub Library",
+    skills_tab_installed: "Installed",
+    new_local_skill: "+ Local SKILL.md",
+    search: "Search",
+    connect_github: "Import from GitHub",
+    skills_curated_heading: "Featured Skill Repositories",
+    skills_github_heading: "GitHub Search Results",
+    skills_search_ph: "Search GitHub skills (e.g. react, python, rust, testing, docker)...",
+    skills_import_ph: "owner/repo or https://github.com/owner/repo/.../SKILL.md",
+    browse_skills: "Browse skills",
+    install: "Install",
+    installed: "Installed",
+    uninstall: "Uninstall",
+    update: "Update",
+    view_md: "View SKILL.md",
+    enabled_in_chat: "Active in chat",
+    disabled_in_chat: "Disabled",
+    plugins_title: "Developer Integrations",
+    plugins_sub: "Connect IDEs, verify NAT traversal, and inspect active security guards.",
     node_title: "My Node & Contribution",
-    node_sub: "Share spare resources and earn quotas for steady uptime.",
-    apply: "Apply",
-    online: "online",
-    offline: "offline",
-    quota_prefix: "Quota",
+    node_sub: "Share spare compute layers with the swarm and earn priority quotas for steady uptime.",
     leave_node: "Stop / Leave Node",
+    resume_node: "Start / Rejoin Node",
+    nodes_online: "Nodes online",
+    total_quota: "Total quota",
+    spot_checks: "Spot-Checks",
+    resource_limits: "Resource Limits",
+    power_limit_label: "GPU / CPU Power Limit",
+    apply: "Apply",
+    network_peers: "Network Peers",
+    col_node: "Node",
+    col_layers: "Layers",
+    col_ping: "Ping",
+    col_uptime: "Uptime",
+    col_quota: "Quota",
+    col_status: "Status",
+    audit_title: "Integrity Verification Log",
+    audit_empty: "No Spot-Check verifications recorded yet.",
+    set_nav_general: "General",
+    set_nav_resources: "Resources",
+    set_nav_security: "Privacy & Safety",
+    set_nav_network: "Network & P2P",
+    set_nav_api: "Local API",
+    set_general_title: "Profile & System",
+    set_lang_label: "Language",
+    set_nick_label: "Display name in lobby",
+    ask_delete_weights_title: "Ask to delete weights when leaving node",
+    ask_delete_weights_desc: "Show a checkbox to free downloaded layer shards when stopping My Node",
+    cache_title: "Model Weights Cache",
+    clear_cache: "Clear cache",
+    set_res_title: "Resources & Seeding",
+    set_device_label: "Compute device",
+    set_vram_title: "Memory budget (VRAM / RAM)",
+    set_vram_desc: "Maximum memory allocated for model layers",
+    set_auto_slice_title: "Auto-pick scarce layers",
+    set_auto_slice_desc: "Prioritize scarce layers for the 1.5x scarcity bonus",
+    set_sec_title: "Privacy & Model Safety",
+    set_safe_title: "Safe formats only (safetensors)",
+    set_safe_desc: "Executable pickle files and trust_remote_code are always blocked",
+    set_rotate_title: "Rotate onion route per chat",
+    set_rotate_desc: "Reduces cross-session correlation across peers",
+    set_tee_title: "Require TEE enclaves by default",
+    set_tee_desc: "Route only through hardware-attested confidential nodes",
+    set_net_title: "Zero-Server P2P & Generation Defaults",
+    set_dtype_label: "Activation transport",
+    set_temp_label: "Default temperature",
+    set_rep_label: "Repetition penalty",
+    set_max_tokens_label: "Default max tokens",
+    probe_hint: "Probe external IP:port via Google STUN & DHT",
+    run_probe: "Run Probe",
+    set_api_title: "Local OpenAI-Compatible API",
+    set_api_active: "Local API server active",
+    set_api_desc: "Connect Cursor, VS Code, or Python OpenAI SDK to your swarm",
+    enabled: "Enabled",
+    copy_base_url: "Copy Base URL",
+    reset_defaults: "Reset defaults",
+    cancel: "Cancel",
+    save_changes: "Save Changes",
+    modal_server_title: "New Network Tab",
+    srv_tab_join: "Join by link",
+    srv_tab_create: "Create P2P (no server)",
+    srv_create_hint: "Creates a private room via Google STUN + Mainline DHT with no server or port forwarding. The invite link is copied automatically.",
+    srv_name_label: "Network name",
+    srv_url_label: "Invite link or tracker URL",
+    srv_secret_label: "Secret key (optional)",
+    connect: "Connect",
+    create_p2p: "Create P2P Room",
+    modal_launch_title: "Launch Model in Network",
+    modal_launch_sub: "The model will appear as Waiting for peers so others can contribute the remaining layers.",
+    model_name_label: "HuggingFace model repo",
+    arch_label: "Architecture",
+    layers_label: "Layers",
+    launched_by_label: "Launched by",
+    publish: "Publish",
+    modal_rec_title: "Help Launch Model",
+    rec_run_hint: "Run this command to contribute the missing layers:",
+    close: "Close",
+    copy_cmd: "Copy command",
+    modal_skill_title: "Create Local SKILL.md",
+    name_label: "Name",
+    desc_label: "Description",
+    tags_label: "Tags (comma-separated)",
+    proj_name_label: "Project name",
+    proj_path_label: "Local folder path (for IDE explorer)",
     leave_node_title: "Stop Seed Node?",
     leave_node_sub: "Your node will go offline and stop serving model layers to the swarm.",
     delete_weights_chk: "Also delete downloaded layer weights from disk",
     cache_free_hint: "Currently cached:",
-    cancel: "Cancel",
     confirm_leave_node: "Stop Node",
-    cache_title: "Model Weights Cache",
-    clear_cache: "Clear cache",
-    ask_delete_weights_title: "Ask to delete weights when leaving node",
-    ask_delete_weights_desc: "Show a checkbox to free downloaded layer shards when stopping My Node",
+    online: "online",
+    offline: "offline",
+    banned: "Banned",
+    quota_prefix: "Quota",
+    cr_unit: "cr",
+    gb_unit: "GB",
+    ms_unit: "ms",
+    toks_unit: "tok/s",
+    layers_word: "layers",
+    peers_word: "peers",
+    copy: "Copy",
+    copied: "Copied",
   },
   ru: {
     invite: "Пригласить",
-    sec_workspace: "Работа",
+    sec_workspace: "Среда",
     sec_extensions: "Расширения",
-    sec_system: "Узел",
+    sec_system: "P2P-узел",
     nav_models: "Модели",
-    nav_chat: "Чат",
-    nav_skills: "Скиллы",
-    nav_plugins: "Плагины",
+    nav_chat: "Студия и чат",
+    nav_skills: "Библиотека скиллов",
+    nav_plugins: "Интеграции",
     nav_node: "Мой узел",
+    new_chat: "Новый чат",
+    projects: "Проекты",
     settings: "Настройки",
-    set_general_title: "Профиль и система",
-    set_lang_label: "Язык",
-    set_nick_label: "Ваше имя в лобби",
+    retry: "Повторить",
+    sum_peers: "Участников онлайн",
+    sum_ready: "Готовых моделей",
+    sum_waiting: "Ждут участников",
     models_title: "Модели в этой сети",
-    models_sub: "Выберите готовую модель для чата или помогите добрать слои ожидающей.",
+    models_sub: "Выберите готовую модель для работы или помогите раздать слои ожидающей.",
     launch_model: "+ Запустить модель",
     filter_all: "Все",
     filter_ready: "Готовы",
-    filter_waiting: "Ждут участников",
-    sum_peers: "Участников в сети",
-    sum_ready: "Готовых моделей",
-    sum_waiting: "Ожидают участников",
-    ready_badge: "Готова к чату",
+    filter_waiting: "Ждут пиров",
+    ready_badge: "Готова к работе",
     waiting_badge: "Ждёт участников",
-    open_chat: "Открыть чат",
-    help_launch: "Помочь запустить",
+    open_chat: "Открыть студию",
+    help_launch: "Раздать слои",
+    ide_files: "Файлы",
     chat_params: "Параметры",
-    new_chat: "Новый чат",
+    route_label: "Маршрут:",
+    route_pending: "Построится при первом запросе",
+    tee_only: "Только TEE",
+    tokens_label: "Токены",
+    chat_empty_title: "Приватная распределённая студия",
+    chat_empty_sub: "Промпты и исходный код остаются на вашем ПК. Пиры сети обрабатывают только зашифрованные промежуточные слои.",
+    chat_placeholder: "Напишите запрос или прикрепите файлы из проекта...",
     send: "Отправить",
-    chat_placeholder: "Напишите сообщение...",
-    all_skills: "Все скиллы →",
-    skills_title: "Скиллы для чата",
-    skills_sub: "Включайте нужные роли и правила ответа одним кликом. Хранятся только на вашем ПК.",
-    new_skill: "+ Новый скилл",
-    plugins_title: "Плагины и интеграции",
-    plugins_sub: "Расширения десктоп-клиента: P2P без сервера, локальный API и инструменты.",
-    node_title: "Мой узел и вклад в сеть",
-    node_sub: "Вы делитесь частью ресурсов и получаете квоты за стабильный аптайм.",
+    stop: "Остановить генерацию",
+    local_permissions: "Права доступа",
+    ws_explorer: "Проект",
+    ws_folder: "Папка",
+    ws_attach: "+ В контекст",
+    save: "Сохранить",
+    skills_title: "Библиотека скиллов",
+    skills_sub: "Ищите и устанавливайте SKILL.md напрямую из репозиториев GitHub в ~/.strata/skills.",
+    skills_tab_discover: "Каталог GitHub",
+    skills_tab_installed: "Установленные",
+    new_local_skill: "+ Локальный SKILL.md",
+    search: "Найти",
+    connect_github: "Подключить с GitHub",
+    skills_curated_heading: "Популярные репозитории скиллов",
+    skills_github_heading: "Результаты поиска на GitHub",
+    skills_search_ph: "Поиск скиллов на GitHub (react, python, rust, testing, docker)...",
+    skills_import_ph: "owner/repo или https://github.com/owner/repo/.../SKILL.md",
+    browse_skills: "Открыть скиллы",
+    install: "Установить",
+    installed: "Установлен",
+    uninstall: "Удалить",
+    update: "Обновить",
+    view_md: "Открыть SKILL.md",
+    enabled_in_chat: "Активен в чате",
+    disabled_in_chat: "Выключен",
+    plugins_title: "Интеграции разработчика",
+    plugins_sub: "Подключение IDE по OpenAI API, диагностика NAT/DHT и проверка целостности весов.",
+    node_title: "Мой узел и раздача слоёв",
+    node_sub: "Делитесь частью ресурсов в P2P-рое и получайте приоритетные квоты за стабильный аптайм.",
+    leave_node: "Остановить узел",
+    resume_node: "Запустить узел",
+    nodes_online: "Узлов онлайн",
+    total_quota: "Суммарная квота",
+    spot_checks: "Проверки Spot-Check",
+    resource_limits: "Ограничение ресурсов",
+    power_limit_label: "Лимит нагрузки GPU / CPU",
     apply: "Применить",
-    online: "онлайн",
-    offline: "офлайн",
-    quota_prefix: "Квота",
-    leave_node: "Выйти из ноды",
-    leave_node_title: "Выйти из сид-ноды?",
-    leave_node_sub: "Ваша нода перейдёт в офлайн и перестанет раздавать слои модели в сеть.",
-    delete_weights_chk: "Также удалить скачанные веса слоёв с диска",
-    cache_free_hint: "Сейчас в кэше:",
-    cancel: "Отмена",
-    confirm_leave_node: "Остановить ноду",
+    network_peers: "Участники сети",
+    col_node: "Узел",
+    col_layers: "Слои",
+    col_ping: "Пинг",
+    col_uptime: "Аптайм",
+    col_quota: "Квота",
+    col_status: "Статус",
+    audit_title: "Журнал проверок целостности",
+    audit_empty: "Проверок Spot-Check пока не зафиксировано.",
+    set_nav_general: "Основные",
+    set_nav_resources: "Ресурсы",
+    set_nav_security: "Приватность",
+    set_nav_network: "Сеть и P2P",
+    set_nav_api: "Локальный API",
+    set_general_title: "Профиль и система",
+    set_lang_label: "Язык интерфейса",
+    set_nick_label: "Имя в лобби",
+    ask_delete_weights_title: "Предлагать удалять веса при остановке узла",
+    ask_delete_weights_desc: "Показывать опцию очистки скачанных шардов при выходе из раздачи",
     cache_title: "Кэш весов моделей",
     clear_cache: "Очистить кэш",
-    ask_delete_weights_title: "Предлагать удалять веса при выходе из ноды",
-    ask_delete_weights_desc: "Показывать галку очистки скачанных шардов при остановке «Моего узла»",
+    set_res_title: "Ресурсы и раздача",
+    set_device_label: "Вычислительное устройство",
+    set_vram_title: "Лимит памяти (VRAM / RAM)",
+    set_vram_desc: "Максимум памяти, выделяемой под слои модели",
+    set_auto_slice_title: "Автовыбор дефицитных слоёв",
+    set_auto_slice_desc: "Приоритет редких слоёв для бонуса квоты 1.5x",
+    set_sec_title: "Приватность и безопасность",
+    set_safe_title: "Только безопасные форматы (safetensors)",
+    set_safe_desc: "Исполняемые pickle-файлы и trust_remote_code всегда заблокированы",
+    set_rotate_title: "Менять onion-маршрут для каждого чата",
+    set_rotate_desc: "Снижает связность сессий между промежуточными узлами",
+    set_tee_title: "Требовать TEE по умолчанию",
+    set_tee_desc: "Маршрутизация только через узлы с аппаратной аттестацией",
+    set_net_title: "P2P без сервера и параметры генерации",
+    set_dtype_label: "Точность передачи активаций",
+    set_temp_label: "Температура по умолчанию",
+    set_rep_label: "Штраф за повторы",
+    set_max_tokens_label: "Лимит токенов ответа",
+    probe_hint: "Проверить внешний IP:порт через Google STUN и DHT",
+    run_probe: "Проверить",
+    set_api_title: "Локальный OpenAI-совместимый API",
+    set_api_active: "Локальный API-сервер активен",
+    set_api_desc: "Подключите Cursor, VS Code или Python OpenAI SDK к вашему рою",
+    enabled: "Активен",
+    copy_base_url: "Копировать Base URL",
+    reset_defaults: "Сбросить",
+    cancel: "Отмена",
+    save_changes: "Сохранить",
+    modal_server_title: "Новая вкладка сети",
+    srv_tab_join: "Войти по ссылке",
+    srv_tab_create: "Создать P2P (без сервера)",
+    srv_create_hint: "Создаёт приватную комнату через Google STUN + Mainline DHT без сервера и проброса портов. Ссылка копируется автоматически.",
+    srv_name_label: "Название сети",
+    srv_url_label: "Ссылка-приглашение или URL трекера",
+    srv_secret_label: "Секретный ключ (необязательно)",
+    connect: "Подключиться",
+    create_p2p: "Создать P2P-комнату",
+    modal_launch_title: "Запустить модель в сети",
+    modal_launch_sub: "Модель появится в списке ожидания, чтобы участники могли добрать недостающие слои.",
+    model_name_label: "Репозиторий модели HuggingFace",
+    arch_label: "Архитектура",
+    layers_label: "Число слоёв",
+    launched_by_label: "Инициатор",
+    publish: "Опубликовать",
+    modal_rec_title: "Помочь запустить модель",
+    rec_run_hint: "Выполните команду, чтобы раздать недостающие слои:",
+    close: "Закрыть",
+    copy_cmd: "Копировать команду",
+    modal_skill_title: "Создать локальный SKILL.md",
+    name_label: "Название",
+    desc_label: "Описание",
+    tags_label: "Теги (через запятую)",
+    proj_name_label: "Название проекта",
+    proj_path_label: "Путь к локальной папке (для проводника IDE)",
+    leave_node_title: "Остановить сид-узел?",
+    leave_node_sub: "Ваш узел перейдёт в офлайн и перестанет раздавать слои модели в сеть.",
+    delete_weights_chk: "Также удалить скачанные веса слоёв с диска",
+    cache_free_hint: "Сейчас в кэше:",
+    confirm_leave_node: "Остановить узел",
+    online: "онлайн",
+    offline: "офлайн",
+    banned: "Заблокирован",
+    quota_prefix: "Квота",
+    cr_unit: "кр.",
+    gb_unit: "ГБ",
+    ms_unit: "мс",
+    toks_unit: "ток/с",
+    layers_word: "слоёв",
+    peers_word: "пиров",
+    copy: "Копировать",
+    copied: "Скопировано",
   },
 };
-
-function t(key) {
-  const lang = appSettings && appSettings.lang === "ru" ? "ru" : "en";
-  return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
-}
-
-function applyLanguage() {
-  const lang = appSettings.lang === "ru" ? "ru" : "en";
-  document.documentElement.lang = lang;
-  document.querySelectorAll("[data-i18n]").forEach((el) => {
-    const k = el.getAttribute("data-i18n");
-    if (k) el.textContent = t(k);
-  });
-  const quickBtn = document.getElementById("btn-lang-quick");
-  if (quickBtn) quickBtn.textContent = lang.toUpperCase();
-
-  // Translate main section headers & buttons cleanly
-  const setText = (sel, key) => {
-    const el = document.querySelector(sel);
-    if (el) el.textContent = t(key);
-  };
-  setText("#tab-lobby .panel-header h2", "models_title");
-  setText("#tab-lobby .panel-header .subtitle", "models_sub");
-  setText("#btn-open-announce-modal", "launch_model");
-  setText('[data-filter="all"]', "filter_all");
-  setText('[data-filter="ready"]', "filter_ready");
-  setText('[data-filter="waiting"]', "filter_waiting");
-  const sumLabels = document.querySelectorAll("#tab-lobby .summary-label");
-  if (sumLabels.length >= 3) {
-    sumLabels[0].textContent = t("sum_peers");
-    sumLabels[1].textContent = t("sum_ready");
-    sumLabels[2].textContent = t("sum_waiting");
-  }
-  setText("#btn-toggle-chat-opts", "chat_params");
-  setText("#btn-new-chat", "new_chat");
-  setText("#btn-send", "send");
-  setText("#btn-go-skills", "all_skills");
-  setText("#tab-skills .panel-header h2", "skills_title");
-  setText("#tab-skills .panel-header .subtitle", "skills_sub");
-  setText("#btn-open-skill-modal", "new_skill");
-  setText("#tab-seeding .panel-header h2", "node_title");
-  setText("#tab-seeding .panel-header .subtitle", "node_sub");
-  setText("#btn-apply-limits", "apply");
-  const inp = document.getElementById("prompt-input");
-  if (inp) inp.placeholder = t("chat_placeholder");
-}
 
 function loadSettings() {
   try {
@@ -201,111 +385,126 @@ function saveSettings() {
   } catch (_) {}
 }
 
-function applySettingsToUI() {
-  document.getElementById("inp-model-host").value = appSettings.nickname;
-  document.getElementById("chk-tee").checked = !!appSettings.defaultTee;
-  document.getElementById("sel-dtype").value = appSettings.dtype;
-  document.getElementById("num-temp").value = appSettings.temp;
-  document.getElementById("num-rep").value = appSettings.rep;
-  const sbTransport = document.getElementById("sb-transport");
-  if (sbTransport) {
-    sbTransport.textContent = `Onion • ${appSettings.dtype.toUpperCase()} • ${appSettings.vramGb} GB VRAM${appSettings.dht ? " • DHT" : ""}`;
-  }
-  document.getElementById("set-api-url").textContent = `${window.location.origin}/v1`;
+function t(key) {
+  const lang = appSettings.lang === "ru" ? "ru" : "en";
+  return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
 }
 
-function populateSettingsModal() {
-  document.getElementById("set-lang").value = appSettings.lang || "en";
-  document.getElementById("set-nickname").value = appSettings.nickname;
-  document.getElementById("set-tray").checked = !!appSettings.tray;
-  document.getElementById("set-autostart").checked = !!appSettings.autostart;
-  document.getElementById("set-device").value = appSettings.device;
-  document.getElementById("set-vram").value = appSettings.vramGb;
-  document.getElementById("set-vram-val").textContent = `${appSettings.vramGb} ГБ`;
-  document.getElementById("set-schedule").value = appSettings.schedule;
-  document.getElementById("set-auto-slice").checked = !!appSettings.autoSlice;
-  document.getElementById("set-rotate-chain").checked = !!appSettings.rotateChain;
-  document.getElementById("set-default-tee").checked = !!appSettings.defaultTee;
-  document.getElementById("set-verified-only").checked = !!appSettings.verifiedOnly;
-  document.getElementById("set-dtype").value = appSettings.dtype;
-  document.getElementById("set-failover-ms").value = String(appSettings.failoverMs);
-  document.getElementById("set-temp").value = appSettings.temp;
-  document.getElementById("set-rep").value = appSettings.rep;
-  document.getElementById("set-dht").checked = !!appSettings.dht;
-  const askDel = document.getElementById("set-ask-delete-weights");
-  if (askDel) askDel.checked = appSettings.askDeleteWeights !== false;
-}
-const DEFAULT_SKILLS = [
-  {
-    id: "code-review",
-    name: "Strict Code Review",
-    tag: "Разработка",
-    prompt: "Выполняй строгий разбор кода: указывай баги, гонки, утечки памяти и слабые места архитектуры кратким списком.",
-    enabled: false,
-    builtin: true,
-  },
-  {
-    id: "concise",
-    name: "Без воды",
-    tag: "Стиль",
-    prompt: "Отвечай предельно кратко и по делу, без вводных фраз и общих рассуждений.",
-    enabled: true,
-    builtin: true,
-  },
-  {
-    id: "translator",
-    name: "Технический перевод RU/EN",
-    tag: "Текст",
-    prompt: "Переводи технический текст точно, сохраняя терминологию и идентификаторы кода.",
-    enabled: false,
-    builtin: true,
-  },
-  {
-    id: "architect",
-    name: "Архитектор систем",
-    tag: "Дизайн",
-    prompt: "Оценивай решения с точки зрения надёжности, сетевых задержек, отказоустойчивости и простоты поддержки.",
-    enabled: false,
-    builtin: true,
-  },
-];
-
-function loadSkills() {
-  try {
-    const raw = localStorage.getItem(SKILLS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch (_) {}
-  return DEFAULT_SKILLS.map((s) => ({ ...s }));
-}
-
-let skills = loadSkills();
-
-function saveSkills() {
-  try {
-    localStorage.setItem(SKILLS_STORAGE_KEY, JSON.stringify(skills));
-  } catch (_) {}
-}
-
-function showToast(msg) {
-  const el = document.getElementById("toast");
-  el.textContent = msg;
-  el.classList.remove("hidden");
-  clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add("hidden"), 2600);
+function isRu() {
+  return appSettings.lang === "ru";
 }
 
 function escapeHtml(str) {
-  return String(str)
+  return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
 
-// Section navigation (Left Sidebar)
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.add("hidden"), 2800);
+}
+
+// ============================================================
+// I18N — Never overwrites icon-only buttons!
+// ============================================================
+
+function applyLanguage() {
+  const lang = appSettings.lang === "ru" ? "ru" : "en";
+  document.documentElement.lang = lang;
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const k = el.getAttribute("data-i18n");
+    if (k) el.textContent = t(k);
+  });
+
+  const quickBtn = document.getElementById("btn-lang-quick");
+  if (quickBtn) quickBtn.textContent = lang.toUpperCase();
+
+  // Icon-only send button: update title & aria-label ONLY (never overwrite SVG!)
+  const sendBtn = document.getElementById("btn-send");
+  if (sendBtn) {
+    const lbl = activeAbortController ? t("stop") : t("send");
+    sendBtn.title = lbl;
+    sendBtn.setAttribute("aria-label", lbl);
+  }
+
+  const promptInp = document.getElementById("prompt-input");
+  if (promptInp) promptInp.placeholder = t("chat_placeholder");
+
+  const searchInp = document.getElementById("inp-skills-search");
+  if (searchInp) searchInp.placeholder = t("skills_search_ph");
+
+  const importInp = document.getElementById("inp-github-url");
+  if (importInp) importInp.placeholder = t("skills_import_ph");
+
+  document.querySelectorAll(".suggestion-btn").forEach((btn) => {
+    const txt = lang === "ru" ? btn.dataset.suggestRu : btn.dataset.suggestEn;
+    if (txt) {
+      btn.dataset.suggest = txt;
+      btn.textContent = txt.length > 44 ? txt.slice(0, 44) + "…" : txt;
+    }
+  });
+
+  const submitSrv = document.getElementById("btn-submit-server");
+  if (submitSrv) {
+    submitSrv.textContent = serverModalMode === "create_p2p" ? t("create_p2p") : t("connect");
+  }
+
+  renderPermissions();
+  renderIntegrations();
+  renderInstalledSkills();
+  if (lastStatus) {
+    renderLobby(lastStatus);
+    renderNodeTable(lastStatus);
+  }
+}
+
+function applySettingsToUI() {
+  const hostInp = document.getElementById("inp-model-host");
+  if (hostInp) hostInp.value = appSettings.nickname;
+  const chkTee = document.getElementById("chk-tee");
+  if (chkTee) chkTee.checked = !!appSettings.defaultTee;
+  const selDtype = document.getElementById("sel-dtype");
+  if (selDtype) selDtype.value = appSettings.dtype || "float16";
+  const numTemp = document.getElementById("num-temp");
+  if (numTemp) numTemp.value = appSettings.temp;
+  const numRep = document.getElementById("num-rep");
+  if (numRep) numRep.value = appSettings.rep;
+  const numTok = document.getElementById("num-tokens");
+  if (numTok) numTok.value = appSettings.maxTokens || 256;
+  const apiUrlEl = document.getElementById("set-api-url");
+  if (apiUrlEl) apiUrlEl.textContent = `${window.location.origin}/v1`;
+}
+
+function populateSettingsModal() {
+  document.getElementById("set-lang").value = appSettings.lang || "en";
+  document.getElementById("set-nickname").value = appSettings.nickname || "@you";
+  document.getElementById("set-device").value = appSettings.device || "auto";
+  document.getElementById("set-vram").value = appSettings.vramGb || 4;
+  document.getElementById("set-vram-val").textContent = `${appSettings.vramGb || 4} ${t("gb_unit")}`;
+  document.getElementById("set-auto-slice").checked = !!appSettings.autoSlice;
+  document.getElementById("set-rotate-chain").checked = !!appSettings.rotateChain;
+  document.getElementById("set-default-tee").checked = !!appSettings.defaultTee;
+  document.getElementById("set-dtype").value = appSettings.dtype || "float16";
+  document.getElementById("set-temp").value = appSettings.temp;
+  document.getElementById("set-rep").value = appSettings.rep;
+  document.getElementById("set-max-tokens").value = appSettings.maxTokens || 256;
+  document.getElementById("set-dht").checked = !!appSettings.dht;
+  const askDel = document.getElementById("set-ask-delete-weights");
+  if (askDel) askDel.checked = appSettings.askDeleteWeights !== false;
+}
+
+// ============================================================
+// NAVIGATION & MODALS
+// ============================================================
+
 function switchTab(tabName) {
   activeTab = tabName;
   document.querySelectorAll(".side-item").forEach((b) => {
@@ -314,115 +513,27 @@ function switchTab(tabName) {
   document.querySelectorAll(".panel").forEach((p) => {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
   });
+  if (tabName === "skills" && !skillsLibraryLoaded) {
+    searchGitHubSkills("");
+  }
+  if (tabName === "plugins") {
+    renderIntegrations();
+  }
 }
 
 document.querySelectorAll(".side-item").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
-function getModelLogoHtml(modelName, size = 24) {
-  const n = (modelName || "").toLowerCase();
-  if (n.includes("qwen")) {
-    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Qwen"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M12.604 1.34c.393.69.784 1.382 1.174 2.075a.18.18 0 00.157.091h5.552c.174 0 .322.11.446.327l1.454 2.57c.19.337.24.478.024.837-.26.43-.513.864-.76 1.3l-.367.658c-.106.196-.223.28-.04.512l2.652 4.637c.172.301.111.494-.043.77-.437.785-.882 1.564-1.335 2.34-.159.272-.352.375-.68.37-.777-.016-1.552-.01-2.327.016a.099.099 0 00-.081.05 575.097 575.097 0 01-2.705 4.74c-.169.293-.38.363-.725.364-.997.003-2.002.004-3.017.002a.537.537 0 01-.465-.271l-1.335-2.323a.09.09 0 00-.083-.049H4.982c-.285.03-.553-.001-.805-.092l-1.603-2.77a.543.543 0 01-.002-.54l1.207-2.12a.198.198 0 000-.197 550.951 550.951 0 01-1.875-3.272l-.79-1.395c-.16-.31-.173-.496.095-.965.465-.813.927-1.625 1.387-2.436.132-.234.304-.334.584-.335a338.3 338.3 0 012.589-.001.124.124 0 00.107-.063l2.806-4.895a.488.488 0 01.422-.246c.524-.001 1.053 0 1.583-.006L11.704 1c.341-.003.724.032.9.34zm-3.432.403a.06.06 0 00-.052.03L6.254 6.788a.157.157 0 01-.135.078H3.253c-.056 0-.07.025-.041.074l5.81 10.156c.025.042.013.062-.034.063l-2.795.015a.218.218 0 00-.2.116l-1.32 2.31c-.044.078-.021.118.068.118l5.716.008c.046 0 .08.02.104.061l1.403 2.454c.046.081.092.082.139 0l5.006-8.76.783-1.382a.055.055 0 01.096 0l1.424 2.53a.122.122 0 00.107.062l2.763-.02a.04.04 0 00.035-.02.041.041 0 000-.04l-2.9-5.086a.108.108 0 010-.113l.293-.507 1.12-1.977c.024-.041.012-.062-.035-.062H9.2c-.059 0-.073-.026-.043-.077l1.434-2.505a.107.107 0 000-.114L9.225 1.774a.06.06 0 00-.053-.031zm6.29 8.02c.046 0 .058.02.034.06l-.832 1.465-2.613 4.585a.056.056 0 01-.05.029.058.058 0 01-.05-.029L8.498 9.841c-.02-.034-.01-.052.028-.054l.216-.012 6.722-.012z" fill="#615CED"/></svg></span>`;
-  }
-  if (n.includes("deepseek")) {
-    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="DeepSeek"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M22.34 5.93c-.45-.3-.82-.12-1.17.16-.45.35-.88.72-1.43.89-.86.26-1.64-.04-2.34-.54-.55-.39-1.08-.8-1.71-1.05-1.05-.42-2.12-.36-3.15.08-.44.19-.85.44-1.26.67-.31.18-.62.3-.99.21-.39-.1-.76-.27-1.15-.35-1.19-.24-2.18.23-2.97 1.07-.32.34-.59.73-.89 1.09-.24.28-.53.47-.91.47-.42 0-.77-.19-1.08-.44-.41-.32-.81-.66-1.25-.95-.38-.25-.78-.24-1.03.11-.24.33-.19.72-.06 1.08.28.76.62 1.49.94 2.23.22.52.27 1.04.06 1.57-.32.8-.49 1.63-.44 2.51.12 2.25 1.38 3.93 3.45 4.86 1.56.7 3.22.86 4.91.7 2.59-.24 4.84-1.25 6.76-3.02 1.67-1.54 2.81-3.42 3.35-5.64.26-1.07.37-2.16.21-3.26-.08-.54-.21-1.06-.86-1.39zM16.1 11.4c-.52 0-.94-.42-.94-.94 0-.52.42-.94.94-.94.52 0 .94.42.94.94 0 .52-.42.94-.94.94z" fill="#4D6BFE"/></svg></span>`;
-  }
-  if (n.includes("llama")) {
-    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Meta Llama"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M6.897 4h-.024l-.031 2.615h.022c1.715 0 3.046 1.357 5.94 6.246l.175.297.012.02 1.62-2.438-.012-.019a48.763 48.763 0 00-1.098-1.716 28.01 28.01 0 00-1.175-1.629C10.413 4.932 8.812 4 6.896 4z" fill="#0081FB"/><path d="M6.873 4C4.95 4.01 3.247 5.258 2.02 7.17l-.01.017 2.254 1.231.011-.017c.718-1.083 1.61-1.774 2.568-1.785h.021L6.896 4h-.023z" fill="#0081FB"/><path d="M2.019 7.17l-.011.017C1.2 8.447.598 9.995.274 11.664l-.005.022 2.534.6.004-.022c.27-1.467.786-2.828 1.456-3.845l.011-.017L2.02 7.17z" fill="#0081FB"/><path d="M2.807 12.264l-2.533-.6-.005.022c-.177.918-.267 1.851-.269 2.786v.023l2.598.233v-.023a12.591 12.591 0 01.21-2.44z" fill="#0081FB"/><path d="M3.27 16.89c-.284-.31-.484-.756-.589-1.328l-.004-.021-2.535.585.004.021c.192 1.01.568 1.85 1.106 2.487l.014.017 2.018-1.745z" fill="#0081FB"/><path d="M10.78 9.654c-1.528 2.35-2.454 3.825-2.454 3.825-2.035 3.2-2.739 3.917-3.871 3.917a1.545 1.545 0 01-1.186-.508l-2.017 1.744.014.017C2.01 19.518 3.058 20 4.356 20c1.963 0 3.374-.928 5.884-5.33l1.766-3.13a41.283 41.283 0 00-1.227-1.886z" fill="#0081FB"/><path d="M20.918 5.713C19.853 4.633 18.583 4 17.225 4c-1.432 0-2.637.787-3.723 1.944l-.016.016 1.382 1.24.016-.017c.715-.747 1.408-1.12 2.176-1.12.826 0 1.6.39 2.27 1.075l.015.016 1.589-1.425-.016-.016z" fill="#0081FB"/><path d="M23.998 14.125c-.06-3.467-1.27-6.566-3.064-8.396l-.016-.016-1.588 1.424.015.016c1.35 1.392 2.277 3.98 2.361 6.971v.023h2.292v-.022z" fill="#0081FB"/><path d="M18.308 16.517c-.456-.562-.99-1.365-1.698-2.528l-2.002-3.255-.012-.02-1.62 2.438.012.02 1.44 2.423c.682 1.132 1.36 2.133 2.047 2.848l.016.016 1.832-1.916-.015-.026z" fill="#0064E0"/></svg></span>`;
-  }
-  if (n.includes("mistral")) {
-    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Mistral AI"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M3 4h3.6v3.2H3V4zm14.4 0H21v3.2h-3.6V4z" fill="#FFD800"/><path d="M3 7.2h7.2v3.2H3V7.2zm10.8 0H21v3.2h-7.2V7.2z" fill="#FFAF00"/><path d="M3 10.4h18v3.2H3v-3.2z" fill="#FF8205"/><path d="M3 13.6h3.6v3.2H3v-3.2zm7.2 0h3.6v3.2h-3.6v-3.2zm7.2 0H21v3.2h-3.6v-3.2z" fill="#FA500F"/><path d="M1.2 16.8h7.2V20H1.2v-3.2zm14.4 0h7.2V20h-7.2v-3.2z" fill="#E10500"/></svg></span>`;
-  }
-  return `<span style="width:${size}px;height:${size}px;border-radius:8px;background:rgba(255,255,255,0.06);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="AI Model"><svg width="${Math.round(size*0.6)}" height="${Math.round(size*0.6)}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg></span>`;
-}
-
-// Local Plugins Catalog (Install / Remove in Plugins tab; toggle ON/OFF inside ⋯ menu)
-const PLUGINS_STORAGE_KEY = "swarmlm_plugins_v2";
-const DEFAULT_PLUGINS = [
-  { id: "p2p-dht", name: "Google STUN + Mainline DHT", tag: "Network", desc: "Zero-server NAT traversal and room discovery via public DHT.", installed: true, enabled: true },
-  { id: "openai-api", name: "OpenAI-Compatible API", tag: "API", desc: "Exposes /v1/chat/completions locally for Cursor, VS Code & scripts.", installed: true, enabled: true },
-  { id: "safetensors-guard", name: "Safetensors Integrity Guard", tag: "Security", desc: "Blocks pickle/remote code and verifies SHA-256 layer hashes.", installed: true, enabled: true },
-  { id: "mcp-bridge", name: "Local MCP Tools Bridge", tag: "Tools", desc: "Connect local Model Context Protocol servers to your chat.", installed: false, enabled: false },
-];
-
-function loadPlugins() {
-  try {
-    const raw = localStorage.getItem(PLUGINS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch (_) {}
-  return DEFAULT_PLUGINS.map((p) => ({ ...p }));
-}
-
-let plugins = loadPlugins();
-
-function renderPlugins() {
-  const installedCount = plugins.filter((p) => p.installed).length;
-  const badge = document.getElementById("badge-plugins-count");
-  if (badge) badge.textContent = String(installedCount);
-
-  const grid = document.getElementById("plugins-grid");
-  if (!grid) return;
-  grid.innerHTML = plugins
-    .map(
-      (p) => `
-      <div class="skill-card">
-        <div>
-          <div class="skill-card-top">
-            <span class="skill-name">${escapeHtml(p.name)}</span>
-            <span class="badge">${escapeHtml(p.tag)}</span>
-          </div>
-          <p class="skill-prompt">${escapeHtml(p.desc)}</p>
-        </div>
-        <div class="skill-card-foot">
-          <span class="${p.installed ? "status-ok" : "muted"}">${p.installed ? "Installed" : "Available"}</span>
-          <button type="button" class="btn ${p.installed ? "secondary" : "primary"} xs" data-install-plugin="${p.id}">
-            ${p.installed ? "Remove" : "Install"}
-          </button>
-        </div>
-      </div>
-    `
-    )
-    .join("");
-
-  grid.querySelectorAll("[data-install-plugin]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = plugins.find((x) => x.id === btn.dataset.installPlugin);
-      if (item) {
-        item.installed = !item.installed;
-        item.enabled = item.installed;
-        try { localStorage.setItem(PLUGINS_STORAGE_KEY, JSON.stringify(plugins)); } catch (_) {}
-        renderPlugins();
-        showToast(item.installed ? `Installed ${item.name}` : `Removed ${item.name}`);
-      }
-    });
-  });
-}
-
-const btnGoSkills = document.getElementById("btn-go-skills");
-if (btnGoSkills) btnGoSkills.addEventListener("click", () => switchTab("skills"));
-
-// Lobby filter pills
-document.querySelectorAll(".filter-pill").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    lobbyFilter = btn.dataset.filter;
-    document.querySelectorAll(".filter-pill").forEach((b) => {
-      b.classList.toggle("active", b.dataset.filter === lobbyFilter);
-    });
-    if (lastStatus) renderLobby(lastStatus);
-  });
-});
-
-// Modals
 function openModal(id) {
-  document.getElementById(id).classList.remove("hidden");
+  const el = document.getElementById(id);
+  if (el) el.classList.remove("hidden");
 }
 function closeModal(id) {
-  document.getElementById(id).classList.add("hidden");
+  const el = document.getElementById(id);
+  if (el) el.classList.add("hidden");
 }
+
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
   btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
 });
@@ -437,7 +548,562 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// Server modal tabs (Join vs Zero-Server P2P Create)
+// ============================================================
+// MARKDOWN & CODE BLOCK RENDERER (XSS-safe)
+// ============================================================
+
+function renderMarkdownSafe(raw) {
+  const text = String(raw || "");
+  if (!text) return "";
+
+  const parts = [];
+  const fenceRe = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let match;
+
+  while ((match = fenceRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push({ type: "text", content: text.slice(lastIdx, match.index) });
+    }
+    parts.push({ type: "code", lang: match[1] || "text", content: match[2].replace(/\n$/, "") });
+    lastIdx = fenceRe.lastIndex;
+  }
+  if (lastIdx < text.length) {
+    parts.push({ type: "text", content: text.slice(lastIdx) });
+  }
+
+  return parts
+    .map((part) => {
+      if (part.type === "code") {
+        const escaped = escapeHtml(part.content);
+        const encoded = encodeURIComponent(part.content);
+        return `
+          <div class="code-block-wrap">
+            <div class="code-block-head">
+              <span class="mono">${escapeHtml(part.lang)}</span>
+              <button type="button" class="code-copy-btn" data-copy-code="${encoded}">${escapeHtml(t("copy"))}</button>
+            </div>
+            <pre class="code-block-pre"><code>${escaped}</code></pre>
+          </div>`;
+      }
+      const html = escapeHtml(part.content)
+        .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\n\n+/g, "</p><p>")
+        .replace(/\n/g, "<br>");
+      return `<p>${html}</p>`;
+    })
+    .join("");
+}
+
+function bindCodeCopyButtons(container) {
+  container.querySelectorAll("[data-copy-code]").forEach((btn) => {
+    if (btn._bound) return;
+    btn._bound = true;
+    btn.addEventListener("click", async () => {
+      const code = decodeURIComponent(btn.dataset.copyCode || "");
+      try {
+        await navigator.clipboard.writeText(code);
+        btn.textContent = t("copied");
+        setTimeout(() => { btn.textContent = t("copy"); }, 1400);
+      } catch (_) {}
+    });
+  });
+}
+
+// ============================================================
+// MODEL LOGOS
+// ============================================================
+
+function getModelLogoHtml(modelName, size = 28) {
+  const n = (modelName || "").toLowerCase();
+  if (n.includes("qwen")) {
+    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Qwen"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M12.604 1.34c.393.69.784 1.382 1.174 2.075a.18.18 0 00.157.091h5.552c.174 0 .322.11.446.327l1.454 2.57c.19.337.24.478.024.837-.26.43-.513.864-.76 1.3l-.367.658c-.106.196-.223.28-.04.512l2.652 4.637c.172.301.111.494-.043.77-.437.785-.882 1.564-1.335 2.34-.159.272-.352.375-.68.37-.777-.016-1.552-.01-2.327.016a.099.099 0 00-.081.05 575.097 575.097 0 01-2.705 4.74c-.169.293-.38.363-.725.364-.997.003-2.002.004-3.017.002a.537.537 0 01-.465-.271l-1.335-2.323a.09.09 0 00-.083-.049H4.982c-.285.03-.553-.001-.805-.092l-1.603-2.77a.543.543 0 01-.002-.54l1.207-2.12a.198.198 0 000-.197 550.951 550.951 0 01-1.875-3.272l-.79-1.395c-.16-.31-.173-.496.95-.965.465-.813.927-1.625 1.387-2.436.132-.234.304-.334.584-.335a338.3 338.3 0 012.589-.001.124.124 0 00.107-.063l2.806-4.895a.488.488 0 01.422-.246c.524-.001 1.053 0 1.583-.006L11.704 1c.341-.003.724.032.9.34z" fill="#615CED"/></svg></span>`;
+  }
+  if (n.includes("deepseek")) {
+    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="DeepSeek"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#4D6BFE" opacity="0.18"/><path d="M12 6a6 6 0 1 0 6 6" stroke="#4D6BFE" stroke-width="2.2" stroke-linecap="round"/></svg></span>`;
+  }
+  if (n.includes("llama")) {
+    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Meta Llama"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#0081FB" opacity="0.18"/><path d="M7 15c1.5-5 3-7 5-3 2-4 3.5-2 5 3" stroke="#0081FB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+  }
+  return `<span style="width:${size}px;height:${size}px;border-radius:7px;background:rgba(255,255,255,0.06);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><img src="/static/strata-icon.svg" width="${Math.round(size * 0.72)}" height="${Math.round(size * 0.72)}" alt="" /></span>`;
+}
+
+// ============================================================
+// GITHUB SKILLS LIBRARY
+// ============================================================
+
+let skillsLibraryLoaded = false;
+
+async function refreshInstalledSkills() {
+  try {
+    const resp = await fetch("/api/skills/installed");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    installedSkills = data.skills || [];
+    renderInstalledSkills();
+    updateActiveSkillsIndicator();
+  } catch (_) {}
+}
+
+function buildActiveSystemPrompt() {
+  const active = installedSkills.filter((s) => s.enabled && s.body);
+  if (!active.length) return null;
+  return active.map((s) => `# Skill: ${s.name}\n${s.body}`).join("\n\n---\n\n");
+}
+
+function updateActiveSkillsIndicator() {
+  const active = installedSkills.filter((s) => s.enabled);
+  const badge = document.getElementById("badge-skills-count");
+  if (badge) badge.textContent = String(installedSkills.length);
+
+  const pill = document.getElementById("btn-active-skills-pill");
+  if (pill) {
+    if (active.length > 0) {
+      pill.textContent = isRu() ? `Скиллы: ${active.length}` : `Skills: ${active.length}`;
+      pill.classList.remove("hidden");
+    } else {
+      pill.classList.add("hidden");
+    }
+  }
+}
+
+function setSkillsView(view) {
+  skillsView = view;
+  document.querySelectorAll("[data-skills-view]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.skillsView === view);
+  });
+  document.getElementById("skills-discover-view").classList.toggle("hidden", view !== "discover");
+  document.getElementById("skills-installed-view").classList.toggle("hidden", view !== "installed");
+}
+
+document.querySelectorAll("[data-skills-view]").forEach((btn) => {
+  btn.addEventListener("click", () => setSkillsView(btn.dataset.skillsView));
+});
+
+const btnActiveSkillsPill = document.getElementById("btn-active-skills-pill");
+if (btnActiveSkillsPill) {
+  btnActiveSkillsPill.addEventListener("click", () => {
+    switchTab("skills");
+    setSkillsView("installed");
+  });
+}
+
+function renderRepoCard(repo) {
+  const starsHtml = typeof repo.stars === "number" ? `<span class="badge">★ ${repo.stars.toLocaleString()}</span>` : "";
+  const tagsHtml = (repo.tags || [])
+    .slice(0, 4)
+    .map((tg) => `<span class="badge">${escapeHtml(tg)}</span>`)
+    .join("");
+  return `
+    <div class="skill-card">
+      <div>
+        <div class="skill-card-top">
+          <div>
+            <div class="skill-name">${escapeHtml(repo.name || repo.repo)}</div>
+            <div class="muted mono" style="font-size:11px;margin-top:2px;">${escapeHtml(repo.repo)}</div>
+          </div>
+          ${starsHtml}
+        </div>
+        <p class="skill-prompt">${escapeHtml(repo.description || "")}</p>
+        ${tagsHtml ? `<div class="skill-tags">${tagsHtml}</div>` : ""}
+      </div>
+      <div class="skill-card-foot">
+        <a href="${escapeHtml(repo.url)}" target="_blank" rel="noopener" class="muted" style="text-decoration:none;">GitHub ↗</a>
+        <button type="button" class="btn primary xs" data-browse-repo="${escapeHtml(repo.repo)}">${escapeHtml(t("browse_skills"))}</button>
+      </div>
+    </div>
+  `;
+}
+
+async function searchGitHubSkills(query) {
+  skillsLibraryLoaded = true;
+  const curatedGrid = document.getElementById("skills-curated-grid");
+  const ghHeading = document.getElementById("skills-github-heading");
+  const ghGrid = document.getElementById("skills-github-grid");
+  if (!curatedGrid || !ghGrid) return;
+
+  curatedGrid.innerHTML = `<div class="muted" style="padding:12px 0;">${isRu() ? "Поиск репозиториев на GitHub..." : "Searching GitHub repositories..."}</div>`;
+  ghGrid.innerHTML = "";
+
+  try {
+    const resp = await fetch(`/api/skills/search?q=${encodeURIComponent(query || "")}`);
+    const data = await resp.json();
+    const curated = data.curated || [];
+    const github = data.github || [];
+
+    curatedGrid.innerHTML = curated.length
+      ? curated.map(renderRepoCard).join("")
+      : `<div class="muted">${isRu() ? "В избранном совпадений нет." : "No featured matches."}</div>`;
+
+    if (github.length > 0) {
+      ghHeading.classList.remove("hidden");
+      ghGrid.innerHTML = github.map(renderRepoCard).join("");
+    } else {
+      ghHeading.classList.add("hidden");
+      if (data.error) {
+        ghGrid.innerHTML = `<div class="info-box">${escapeHtml(data.error)}</div>`;
+      }
+    }
+
+    document.querySelectorAll("[data-browse-repo]").forEach((btn) => {
+      btn.addEventListener("click", () => inspectGitHubRepo(btn.dataset.browseRepo));
+    });
+  } catch (err) {
+    curatedGrid.innerHTML = `<div class="info-box">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function inspectGitHubRepo(source) {
+  const inspector = document.getElementById("skills-repo-inspector");
+  const listEl = document.getElementById("inspector-skills-list");
+  const nameEl = document.getElementById("inspector-repo-name");
+  const starsEl = document.getElementById("inspector-repo-stars");
+  const descEl = document.getElementById("inspector-repo-desc");
+  const linkEl = document.getElementById("inspector-repo-link");
+
+  setSkillsView("discover");
+  inspector.classList.remove("hidden");
+  nameEl.textContent = source;
+  starsEl.textContent = "";
+  descEl.textContent = isRu() ? "Сканирую SKILL.md в репозитории..." : "Scanning repository for SKILL.md files...";
+  listEl.innerHTML = "";
+
+  try {
+    const resp = await fetch("/api/skills/inspect_github", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Inspect failed");
+
+    const repo = data.repo || {};
+    nameEl.textContent = repo.repo || source;
+    starsEl.textContent = typeof repo.stars === "number" ? `★ ${repo.stars.toLocaleString()}` : "";
+    starsEl.classList.toggle("hidden", typeof repo.stars !== "number");
+    descEl.textContent = repo.description || "";
+    linkEl.href = repo.url || "#";
+
+    const found = data.skills || [];
+    const installedSet = new Set(installedSkills.map((s) => `${s.source_repo}:${s.source_path}`));
+
+    listEl.innerHTML = found
+      .map((sk, idx) => {
+        const key = `${repo.repo}:${sk.path}`;
+        const isInst = installedSet.has(key);
+        return `
+          <div class="skill-card">
+            <div>
+              <div class="skill-card-top">
+                <span class="skill-name">${escapeHtml(sk.name)}</span>
+                <span class="badge">${escapeHtml(sk.branch || "main")}</span>
+              </div>
+              <p class="skill-prompt mono" style="font-size:11px;">${escapeHtml(sk.path)}</p>
+            </div>
+            <div class="skill-card-foot">
+              <a href="${escapeHtml(sk.source_url)}" target="_blank" rel="noopener" class="muted" style="text-decoration:none;">SKILL.md ↗</a>
+              <button type="button" class="btn ${isInst ? "secondary" : "primary"} xs" data-install-idx="${idx}">
+                ${escapeHtml(isInst ? t("update") : t("install"))}
+              </button>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-install-idx]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sk = found[Number(btn.dataset.installIdx)];
+        if (!sk) return;
+        btn.disabled = true;
+        try {
+          const ir = await fetch("/api/skills/install", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              source_repo: repo.repo,
+              source_path: sk.path,
+              branch: sk.branch || repo.default_branch || "main",
+              raw_url: sk.raw_url,
+              stars: repo.stars,
+            }),
+          });
+          const res = await ir.json();
+          if (!ir.ok) throw new Error(res.detail || "Install failed");
+          await refreshInstalledSkills();
+          btn.textContent = t("installed");
+          btn.className = "btn secondary xs";
+          showToast(isRu() ? `Установлен скилл «${res.skill.name}»` : `Installed skill "${res.skill.name}"`);
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch (err) {
+    descEl.textContent = err.message;
+  }
+}
+
+function renderInstalledSkills() {
+  const grid = document.getElementById("skills-installed-grid");
+  if (!grid) return;
+  updateActiveSkillsIndicator();
+
+  if (!installedSkills.length) {
+    grid.innerHTML = `
+      <div class="empty-lobby-card" style="grid-column:1 / -1;">
+        <div class="empty-title">${isRu() ? "Скиллы ещё не установлены" : "No skills installed yet"}</div>
+        <p class="subtitle">${isRu()
+          ? "Откройте вкладку «Каталог GitHub» или вставьте ссылку на любой репозиторий с SKILL.md."
+          : "Browse the GitHub Library tab or paste any GitHub repository URL containing SKILL.md files."}</p>
+        <button type="button" class="btn primary" id="btn-empty-go-discover">${escapeHtml(t("skills_tab_discover"))}</button>
+      </div>`;
+    const b = document.getElementById("btn-empty-go-discover");
+    if (b) b.addEventListener("click", () => setSkillsView("discover"));
+    return;
+  }
+
+  grid.innerHTML = installedSkills
+    .map(
+      (s) => `
+      <div class="skill-card">
+        <div>
+          <div class="skill-card-top">
+            <div>
+              <div class="skill-name">${escapeHtml(s.name)}</div>
+              <div class="muted mono" style="font-size:11px;margin-top:2px;">${escapeHtml(s.source_repo || "local SKILL.md")}</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" ${s.enabled ? "checked" : ""} data-toggle-skill="${escapeHtml(s.id)}" />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+          <p class="skill-prompt">${escapeHtml(s.description || "")}</p>
+        </div>
+        <div class="skill-card-foot">
+          <span class="${s.enabled ? "status-ok" : "muted"}">${escapeHtml(s.enabled ? t("enabled_in_chat") : t("disabled_in_chat"))}</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn ghost xs" data-view-skill="${escapeHtml(s.id)}">${escapeHtml(t("view_md"))}</button>
+            ${s.raw_url ? `<button type="button" class="btn secondary xs" data-update-skill="${escapeHtml(s.id)}">${escapeHtml(t("update"))}</button>` : ""}
+            <button type="button" class="btn ghost xs danger-text" data-del-skill="${escapeHtml(s.id)}">${escapeHtml(t("uninstall"))}</button>
+          </div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  grid.querySelectorAll("[data-toggle-skill]").forEach((inp) => {
+    inp.addEventListener("change", async () => {
+      const id = inp.dataset.toggleSkill;
+      await fetch(`/api/skills/${encodeURIComponent(id)}/toggle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: inp.checked }),
+      });
+      await refreshInstalledSkills();
+    });
+  });
+
+  grid.querySelectorAll("[data-view-skill]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sk = installedSkills.find((x) => x.id === btn.dataset.viewSkill);
+      if (!sk) return;
+      document.getElementById("view-skill-title").textContent = sk.name;
+      document.getElementById("view-skill-meta").textContent = sk.local_path || sk.source_repo || "";
+      document.getElementById("view-skill-content").textContent = sk.content || sk.body || "";
+      const ghLink = document.getElementById("view-skill-github");
+      if (sk.source_url) {
+        ghLink.href = sk.source_url;
+        ghLink.classList.remove("hidden");
+      } else {
+        ghLink.classList.add("hidden");
+      }
+      openModal("modal-skill-view");
+    });
+  });
+
+  grid.querySelectorAll("[data-update-skill]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.updateSkill;
+      btn.disabled = true;
+      try {
+        const r = await fetch(`/api/skills/${encodeURIComponent(id)}/update`, { method: "POST" });
+        if (!r.ok) throw new Error(await r.text());
+        await refreshInstalledSkills();
+        showToast(isRu() ? "Скилл обновлён с GitHub" : "Skill updated from GitHub");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  grid.querySelectorAll("[data-del-skill]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.delSkill;
+      await fetch(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await refreshInstalledSkills();
+      showToast(isRu() ? "Скилл удалён" : "Skill uninstalled");
+    });
+  });
+}
+
+document.getElementById("form-skills-search").addEventListener("submit", (e) => {
+  e.preventDefault();
+  setSkillsView("discover");
+  searchGitHubSkills(document.getElementById("inp-skills-search").value);
+});
+
+document.getElementById("form-github-import").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const src = document.getElementById("inp-github-url").value.trim();
+  if (src) inspectGitHubRepo(src);
+});
+
+document.getElementById("btn-close-inspector").addEventListener("click", () => {
+  document.getElementById("skills-repo-inspector").classList.add("hidden");
+});
+
+document.getElementById("btn-open-skill-modal").addEventListener("click", () => openModal("modal-skill"));
+document.getElementById("form-skill").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = document.getElementById("inp-skill-name").value.trim();
+  const description = document.getElementById("inp-skill-desc").value.trim();
+  const tags = document.getElementById("inp-skill-tags").value
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const content = document.getElementById("inp-skill-prompt").value.trim();
+  if (!name || !content) return;
+  try {
+    const resp = await fetch("/api/skills/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, description, content, tags }),
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    closeModal("modal-skill");
+    document.getElementById("form-skill").reset();
+    await refreshInstalledSkills();
+    setSkillsView("installed");
+    showToast(isRu() ? `Создан SKILL.md «${name}»` : `Created SKILL.md "${name}"`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+// ============================================================
+// INTEGRATIONS TAB (Real live capabilities, zero fake toggles)
+// ============================================================
+
+function renderIntegrations() {
+  const grid = document.getElementById("plugins-grid");
+  if (!grid) return;
+  const baseUrl = `${window.location.origin}/v1`;
+  const modelName = lastStatus?.active_model?.name || "Qwen/Qwen2.5-0.5B-Instruct";
+
+  const cards = [
+    {
+      name: "OpenAI-Compatible Local API",
+      tag: "IDE / SDK",
+      desc: isRu()
+        ? `Подключите Cursor, VS Code, Continue или Python OpenAI SDK к ${baseUrl} (модель: ${modelName}).`
+        : `Point Cursor, VS Code, Continue, or Python OpenAI SDK to ${baseUrl} (model: ${modelName}).`,
+      status: t("enabled"),
+      actionLabel: t("copy_base_url"),
+      actionId: "copy-api",
+    },
+    {
+      name: "Google STUN + Mainline DHT",
+      tag: "P2P",
+      desc: isRu()
+        ? "Прямое обнаружение участников без центрального сервера через RFC 5389 STUN и BitTorrent BEP-05 DHT."
+        : "Zero-server NAT traversal and private room discovery via RFC 5389 STUN and BitTorrent BEP-05 DHT.",
+      status: appSettings.dht ? t("enabled") : t("disabled_in_chat"),
+      actionLabel: t("run_probe"),
+      actionId: "probe-p2p",
+    },
+    {
+      name: "Safetensors Integrity Guard",
+      tag: "Security",
+      desc: isRu()
+        ? "Исполняемые pickle-веса и trust_remote_code заблокированы. Каждый шард проверяется по SHA-256 манифесту."
+        : "Executable pickle weights and trust_remote_code are blocked. Every layer shard is verified by SHA-256 manifest.",
+      status: t("enabled"),
+      actionLabel: t("cache_title"),
+      actionId: "open-cache",
+    },
+    {
+      name: "GitHub Skills Hub",
+      tag: "SKILL.md",
+      desc: isRu()
+        ? `Установлено скиллов: ${installedSkills.length}. Локальное хранилище: ~/.strata/skills`
+        : `Installed skills: ${installedSkills.length}. Stored locally in ~/.strata/skills`,
+      status: `${installedSkills.length}`,
+      actionLabel: t("nav_skills"),
+      actionId: "open-skills",
+    },
+  ];
+
+  grid.innerHTML = cards
+    .map(
+      (c) => `
+      <div class="skill-card">
+        <div>
+          <div class="skill-card-top">
+            <span class="skill-name">${escapeHtml(c.name)}</span>
+            <span class="badge">${escapeHtml(c.tag)}</span>
+          </div>
+          <p class="skill-prompt">${escapeHtml(c.desc)}</p>
+        </div>
+        <div class="skill-card-foot">
+          <span class="status-ok">${escapeHtml(c.status)}</span>
+          <button type="button" class="btn secondary xs" data-int-action="${c.actionId}">${escapeHtml(c.actionLabel)}</button>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  grid.querySelectorAll("[data-int-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.dataset.intAction;
+      if (act === "copy-api") {
+        try { await navigator.clipboard.writeText(baseUrl); } catch (_) {}
+        showToast(`${t("copied")}: ${baseUrl}`);
+      } else if (act === "probe-p2p") {
+        populateSettingsModal();
+        openModal("modal-settings");
+        document.querySelector('[data-settings-sec="inference"]')?.click();
+        document.getElementById("btn-probe-p2p")?.click();
+      } else if (act === "open-cache") {
+        populateSettingsModal();
+        refreshCacheStats();
+        openModal("modal-settings");
+        document.querySelector('[data-settings-sec="general"]')?.click();
+      } else if (act === "open-skills") {
+        switchTab("skills");
+      }
+    });
+  });
+}
+
+// ============================================================
+// NETWORK TABS & LOBBY
+// ============================================================
+
+document.querySelectorAll("[data-filter]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    lobbyFilter = btn.dataset.filter;
+    document.querySelectorAll("[data-filter]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.filter === lobbyFilter);
+    });
+    if (lastStatus) renderLobby(lastStatus);
+  });
+});
+
 let serverModalMode = "join";
 document.getElementById("btn-open-server-modal").addEventListener("click", () => openModal("modal-server"));
 document.getElementById("srv-tab-join").addEventListener("click", () => {
@@ -447,7 +1113,7 @@ document.getElementById("srv-tab-join").addEventListener("click", () => {
   document.getElementById("srv-create-hint").classList.add("hidden");
   document.getElementById("field-srv-url").classList.remove("hidden");
   document.getElementById("inp-srv-url").required = true;
-  document.getElementById("btn-submit-server").textContent = "Открыть вкладку";
+  document.getElementById("btn-submit-server").textContent = t("connect");
 });
 document.getElementById("srv-tab-create").addEventListener("click", () => {
   serverModalMode = "create_p2p";
@@ -456,7 +1122,7 @@ document.getElementById("srv-tab-create").addEventListener("click", () => {
   document.getElementById("srv-create-hint").classList.remove("hidden");
   document.getElementById("field-srv-url").classList.add("hidden");
   document.getElementById("inp-srv-url").required = false;
-  document.getElementById("btn-submit-server").textContent = "Создать P2P-комнату";
+  document.getElementById("btn-submit-server").textContent = t("create_p2p");
 });
 
 document.getElementById("form-add-server").addEventListener("submit", async (e) => {
@@ -475,15 +1141,11 @@ document.getElementById("form-add-server").addEventListener("submit", async (e) 
       const res = await resp.json();
       closeModal("modal-server");
       document.getElementById("form-add-server").reset();
-      try {
-        await navigator.clipboard.writeText(res.room.invite);
-        showToast(`P2P-комната создана! Инвайт скопирован: ${res.room.invite}`);
-      } catch (_) {
-        showToast(`P2P-комната создана: ${res.room.invite}`);
-      }
+      try { await navigator.clipboard.writeText(res.room.invite); } catch (_) {}
+      showToast(`${t("copied")}: ${res.room.invite}`);
       await refreshStatus();
     } catch (err) {
-      showToast(`Ошибка создания P2P-комнаты: ${err.message}`);
+      showToast(err.message);
     }
     return;
   }
@@ -514,22 +1176,21 @@ document.getElementById("form-add-server").addEventListener("submit", async (e) 
     if (!resp.ok) throw new Error(await resp.text());
     closeModal("modal-server");
     document.getElementById("form-add-server").reset();
-    showToast(`Вкладка «${name}» открыта`);
+    showToast(isRu() ? `Подключено: ${name}` : `Connected: ${name}`);
     await refreshStatus();
   } catch (err) {
-    showToast(`Ошибка подключения: ${err.message}`);
+    showToast(err.message);
   }
 });
 
-// Announce model modal
 document.getElementById("btn-open-announce-modal").addEventListener("click", () => openModal("modal-announce"));
 document.getElementById("form-announce").addEventListener("submit", async (e) => {
   e.preventDefault();
   const payload = {
     name: document.getElementById("inp-model-name").value.trim(),
     architecture: document.getElementById("inp-model-arch").value.trim(),
-    num_layers: parseInt(document.getElementById("inp-model-layers").value, 10) || 32,
-    host_label: document.getElementById("inp-model-host").value.trim() || "@вы",
+    num_layers: parseInt(document.getElementById("inp-model-layers").value, 10) || 28,
+    host_label: document.getElementById("inp-model-host").value.trim() || appSettings.nickname || "@you",
   };
   try {
     const resp = await fetch("/api/lobby/announce", {
@@ -539,125 +1200,28 @@ document.getElementById("form-announce").addEventListener("submit", async (e) =>
     });
     if (!resp.ok) throw new Error(await resp.text());
     closeModal("modal-announce");
-    showToast(`Модель «${payload.name}» опубликована в лобби`);
+    showToast(isRu() ? `Опубликована модель ${payload.name}` : `Published ${payload.name}`);
     await refreshStatus();
   } catch (err) {
-    showToast(`Не удалось опубликовать: ${err.message}`);
+    showToast(err.message);
   }
 });
 
-// Copy invite
 document.getElementById("btn-copy-invite").addEventListener("click", async () => {
-  if (!lastStatus || !lastStatus.active_server) return;
+  if (!lastStatus?.active_server) return;
   const invite = lastStatus.active_server.invite || `strata://${lastStatus.active_server.tracker_url}`;
-  try {
-    await navigator.clipboard.writeText(invite);
-    showToast(`Инвайт скопирован: ${invite}`);
-  } catch (_) {
-    showToast(`Инвайт: ${invite}`);
-  }
+  try { await navigator.clipboard.writeText(invite); } catch (_) {}
+  showToast(`${t("copied")}: ${invite}`);
 });
 
 document.getElementById("btn-copy-rec").addEventListener("click", async () => {
   if (!lastRecommendCmd) return;
-  try {
-    await navigator.clipboard.writeText(lastRecommendCmd);
-    showToast("Команда запуска сида скопирована");
-  } catch (_) {
-    showToast("Скопируйте команду вручную");
-  }
+  try { await navigator.clipboard.writeText(lastRecommendCmd); } catch (_) {}
+  showToast(t("copied"));
 });
 
 document.getElementById("btn-retry-status").addEventListener("click", refreshStatus);
 
-// Skills UI
-document.getElementById("btn-open-skill-modal").addEventListener("click", () => openModal("modal-skill"));
-document.getElementById("form-skill").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const name = document.getElementById("inp-skill-name").value.trim();
-  const tag = document.getElementById("inp-skill-tag").value.trim() || "Свой";
-  const prompt = document.getElementById("inp-skill-prompt").value.trim();
-  if (!name || !prompt) return;
-  skills.unshift({
-    id: `custom-${Date.now()}`,
-    name,
-    tag,
-    prompt,
-    enabled: true,
-    builtin: false,
-  });
-  saveSkills();
-  renderSkills();
-  closeModal("modal-skill");
-  document.getElementById("form-skill").reset();
-  showToast(`Скилл «${name}» добавлен`);
-});
-
-function buildActiveSystemPrompt() {
-  const active = skills.filter((s) => s.enabled);
-  if (active.length === 0) return null;
-  return active.map((s) => `[${s.name}]: ${s.prompt}`).join("\n");
-}
-
-function renderSkills() {
-  const enabled = skills.filter((s) => s.enabled);
-  document.getElementById("badge-skills-count").textContent = `${enabled.length} вкл`;
-
-  // Clickable skill pills with clear active checkmark vs inactive dot
-  const strip = document.getElementById("chat-active-skills");
-  if (strip) {
-    strip.innerHTML = "";
-  }
-
-  const grid = document.getElementById("skills-grid");
-  grid.innerHTML = skills
-    .map(
-      (s) => `
-      <div class="skill-card">
-        <div>
-          <div class="skill-card-top">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="skill-name">${escapeHtml(s.name)}</span>
-              <span class="badge">${escapeHtml(s.tag)}</span>
-            </div>
-            <label class="switch" title="${s.enabled ? "Выключить" : "Включить"}">
-              <input type="checkbox" ${s.enabled ? "checked" : ""} data-toggle-skill="${s.id}" />
-              <span class="switch-slider"></span>
-            </label>
-          </div>
-          <p class="skill-prompt">${escapeHtml(s.prompt)}</p>
-        </div>
-        <div class="skill-card-foot">
-          <span class="${s.enabled ? "status-ok" : "muted"}">${s.enabled ? "Включён в чате" : "Выключен"}</span>
-          ${!s.builtin ? `<button class="btn ghost xs danger-text" data-del-skill="${s.id}">Удалить</button>` : `<span class="muted">Встроенный</span>`}
-        </div>
-      </div>
-    `
-    )
-    .join("");
-
-  grid.querySelectorAll("[data-toggle-skill]").forEach((inp) => {
-    inp.addEventListener("change", () => {
-      const item = skills.find((x) => x.id === inp.dataset.toggleSkill);
-      if (item) {
-        item.enabled = inp.checked;
-        saveSkills();
-        renderSkills();
-      }
-    });
-  });
-
-  grid.querySelectorAll("[data-del-skill]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      skills = skills.filter((x) => x.id !== btn.dataset.delSkill);
-      saveSkills();
-      renderSkills();
-      showToast("Скилл удалён");
-    });
-  });
-}
-
-// Render top browser-style server tabs
 function renderServerTabs(data) {
   const container = document.getElementById("server-tabs");
   const servers = data.servers || [];
@@ -667,22 +1231,20 @@ function renderServerTabs(data) {
       return `
         <div class="server-tab ${s.active ? "active" : ""}" data-select-server="${escapeHtml(s.id)}" title="${escapeHtml(s.tracker_url)}">
           <span class="tab-dot ${dotCls}"></span>
-          <span>${escapeHtml(s.name)}</span>
-          ${s.has_secret ? '<span class="tab-lock" title="Приватная сеть">Private</span>' : ""}
-          ${!s.builtin ? `<button class="tab-close" data-close-server="${escapeHtml(s.id)}" title="Закрыть вкладку">×</button>` : ""}
-        </div>
-      `;
+          <span class="truncate">${escapeHtml(s.name)}</span>
+          ${s.has_secret ? '<span class="tab-lock">●</span>' : ""}
+          ${!s.builtin ? `<button class="tab-close" data-close-server="${escapeHtml(s.id)}" title="Close">×</button>` : ""}
+        </div>`;
     })
     .join("");
 
   container.querySelectorAll("[data-select-server]").forEach((tab) => {
     tab.addEventListener("click", async (e) => {
       if (e.target.closest("[data-close-server]")) return;
-      const serverId = tab.dataset.selectServer;
       await fetch("/api/servers/select", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ server_id: serverId }),
+        body: JSON.stringify({ server_id: tab.dataset.selectServer }),
       });
       await refreshStatus();
     });
@@ -691,15 +1253,12 @@ function renderServerTabs(data) {
   container.querySelectorAll("[data-close-server]").forEach((btn) => {
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
-      const serverId = btn.dataset.closeServer;
-      await fetch(`/api/servers/${encodeURIComponent(serverId)}`, { method: "DELETE" });
-      showToast("Вкладка сети закрыта");
+      await fetch(`/api/servers/${encodeURIComponent(btn.dataset.closeServer)}`, { method: "DELETE" });
       await refreshStatus();
     });
   });
 }
 
-// Render lobby
 function renderLobby(data) {
   const list = document.getElementById("lobby-list");
   const models = data.models || [];
@@ -707,10 +1266,28 @@ function renderLobby(data) {
   const waitingCount = models.length - readyCount;
   const aliveSeeds = (data.seeds || []).filter((s) => s.alive).length;
 
-  document.getElementById("badge-waiting").textContent = waitingCount > 0 ? `${waitingCount} ждут` : `${models.length}`;
+  document.getElementById("badge-waiting").textContent = String(models.length);
   document.getElementById("sum-peers").textContent = String(aliveSeeds);
   document.getElementById("sum-ready").textContent = String(readyCount);
   document.getElementById("sum-waiting").textContent = String(waitingCount);
+
+  // Sync chat model dropdown with available models
+  const selModel = document.getElementById("sel-chat-model");
+  if (selModel) {
+    const activeName = data.active_model?.name || "Loading...";
+    const shortActive = activeName.split("/").pop();
+    const readyModels = models.filter((m) => m.status === "ready");
+    if (readyModels.length > 0) {
+      selModel.innerHTML = readyModels
+        .map((m) => {
+          const sn = m.manifest.name.split("/").pop();
+          return `<option value="${escapeHtml(m.manifest.model_id)}">${escapeHtml(sn)}</option>`;
+        })
+        .join("");
+    } else {
+      selModel.innerHTML = `<option value="active">${escapeHtml(shortActive)}</option>`;
+    }
+  }
 
   const filtered = models.filter((m) => {
     if (lobbyFilter === "waiting") return m.status !== "ready";
@@ -719,21 +1296,28 @@ function renderLobby(data) {
   });
 
   if (filtered.length === 0) {
+    const loading = data.loading && data.loading.status === "loading";
     const isDht = data.active_server && data.active_server.transport === "dht+stun";
     list.innerHTML = `
       <div class="empty-lobby-card">
-        <div class="empty-title">${isDht ? "Приватная P2P-комната готова" : "Пока нет моделей в этой категории"}</div>
-        <p class="subtitle" style="max-width:460px;">
-          ${isDht
-            ? "Отправьте ссылку-приглашение друзьям (кнопка «Пригласить» справа сверху) или запустите модель, чтобы начать сборку цепочки."
-            : "Нажмите «+ Запустить модель», чтобы опубликовать её в лобби и дождаться других участников."}
-        </p>
-        <div style="display:flex;gap:8px;margin-top:6px;">
-          ${isDht ? `<button class="btn secondary" onclick="document.getElementById('btn-copy-invite').click()">Скопировать приглашение</button>` : ""}
-          <button class="btn primary" onclick="document.getElementById('btn-open-announce-modal').click()">+ Запустить модель</button>
-        </div>
-      </div>
-    `;
+        <div class="empty-title">${
+          loading
+            ? escapeHtml(data.loading.message || (isRu() ? "Загрузка шардов модели..." : "Loading model shards..."))
+            : isDht
+            ? (isRu() ? "Приватная P2P-комната готова" : "Private P2P room ready")
+            : (isRu() ? "Нет моделей в этой категории" : "No models in this category")
+        }</div>
+        <p class="subtitle" style="max-width:460px;">${
+          loading
+            ? (isRu() ? "Первый запуск скачивает веса из HuggingFace в локальный кэш. Интерфейс доступен сразу." : "First launch caches safetensors shards locally. You can explore Projects and Skills while shards load.")
+            : isDht
+            ? (isRu() ? "Отправьте приглашение друзьям или опубликуйте модель для сборки цепочки." : "Share the invite link with peers or launch a model to assemble a swarm chain.")
+            : (isRu() ? "Нажмите «+ Запустить модель», чтобы опубликовать модель в сети." : "Click '+ Launch model' to publish a model to this swarm.")
+        }</p>
+        ${loading ? "" : `<button type="button" class="btn primary" id="btn-empty-launch">${escapeHtml(t("launch_model"))}</button>`}
+      </div>`;
+    const b = document.getElementById("btn-empty-launch");
+    if (b) b.addEventListener("click", () => openModal("modal-announce"));
     return;
   }
 
@@ -751,42 +1335,50 @@ function renderLobby(data) {
       const segs = health
         .map((cnt, idx) => {
           const cls = cnt === 0 ? "" : cnt === 1 ? "h1" : "h2";
-          return `<div class="health-seg ${cls}" title="Слой ${idx}: ${cnt} участник(а)"></div>`;
+          return `<div class="health-seg ${cls}" title="Layer ${idx}: ${cnt} ${t("peers_word")}"></div>`;
         })
         .join("");
+
+      const metaText = isRu()
+        ? `${manifest.name} · Пиров: ${m.active_seeds ?? 0} · ${total} слоёв · SHA-256`
+        : `${manifest.name} · Peers: ${m.active_seeds ?? 0} · ${total} layers · SHA-256`;
+
+      const progLeft = isRu()
+        ? `Покрытие ${pct}% (${covered} из ${total} слоёв)`
+        : `Coverage ${pct}% (${covered} / ${total} layers)`;
+      const progRight = isReady
+        ? (isRu() ? "Цепочка собрана" : "Full chain active")
+        : (isRu() ? `Не хватает ${missingCount} слоёв` : `${missingCount} layers needed`);
 
       return `
         <div class="card">
           <div class="model-card-head">
             <div style="display:flex;align-items:center;gap:12px;">
-              ${getModelLogoHtml(manifest.name, 34)}
+              ${getModelLogoHtml(manifest.name, 32)}
               <div>
                 <div class="model-title-row">
                   <span class="model-title">${escapeHtml(shortTitle)}</span>
-                  <span class="status-badge ${isReady ? "ready" : "waiting"}">${isReady ? "Готова к чату" : "Ждёт участников"}</span>
+                  <span class="status-badge ${isReady ? "ready" : "waiting"}">${escapeHtml(isReady ? t("ready_badge") : t("waiting_badge"))}</span>
                 </div>
-                <div class="model-meta">
-                  Запустил ${escapeHtml(m.host_label || "@swarm")} • Участников: ${m.active_seeds ?? 0} • ${total} слоёв • SHA-256 проверен
-                </div>
+                <div class="model-meta mono">${escapeHtml(metaText)}</div>
               </div>
             </div>
             <div class="model-actions">
               ${
                 isReady
-                  ? `<button class="btn primary" data-open-chat="1">Открыть чат</button>`
-                  : `<button class="btn secondary" data-rec-model="${escapeHtml(manifest.model_id)}">Помочь запустить</button>`
+                  ? `<button class="btn primary" data-open-chat="1">${escapeHtml(t("open_chat"))}</button>`
+                  : `<button class="btn secondary" data-rec-model="${escapeHtml(manifest.model_id)}">${escapeHtml(t("help_launch"))}</button>`
               }
             </div>
           </div>
           <div class="health-wrap">
             <div class="health-meta">
-              <span>Собрано ${pct}% (${covered} из ${total} слоёв)</span>
-              <span>${isReady ? "Можно общаться" : `Не хватает ${missingCount} слоёв`}</span>
+              <span>${escapeHtml(progLeft)}</span>
+              <span>${escapeHtml(progRight)}</span>
             </div>
             <div class="health-bar">${segs}</div>
           </div>
-        </div>
-      `;
+        </div>`;
     })
     .join("");
 
@@ -796,295 +1388,33 @@ function renderLobby(data) {
 
   list.querySelectorAll("[data-rec-model]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const modelId = btn.dataset.recModel;
       try {
         const resp = await fetch("/api/lobby/recommend", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model_id: modelId, slice_size: 8 }),
+          body: JSON.stringify({ model_id: btn.dataset.recModel, slice_size: 8 }),
         });
         if (!resp.ok) throw new Error(await resp.text());
         const rec = await resp.json();
         lastRecommendCmd = rec.join_command;
-        document.getElementById("rec-summary").textContent =
-          `Вашему ПК рекомендован дефицитный отрезок: слои [${rec.layer_start}..${rec.layer_end}).`;
+        document.getElementById("rec-summary").textContent = isRu()
+          ? `Рекомендованный дефицитный отрезок: слои [${rec.layer_start}..${rec.layer_end}).`
+          : `Recommended scarce slice for your node: layers [${rec.layer_start}..${rec.layer_end}).`;
         document.getElementById("rec-command").textContent = rec.join_command;
         openModal("modal-recommend");
       } catch (err) {
-        showToast(`Ошибка подбора слоёв: ${err.message}`);
+        showToast(err.message);
       }
     });
   });
 }
 
-// Chat helpers
-function appendMsg(cls, text) {
-  const empty = document.getElementById("chat-empty-state");
-  if (empty) empty.classList.add("hidden");
-  const log = document.getElementById("chat-log");
-  const div = document.createElement("div");
-  div.className = `msg ${cls}`;
-  div.textContent = text;
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
-  return div;
-}
+// ============================================================
+// PROJECTS, THREADS & LOCAL IDE WORKSPACE EXPLORER
+// ============================================================
 
-function renderChain(hops, swapped = false) {
-  const container = document.getElementById("chain-nodes");
-  container.innerHTML = "";
-  const addChip = (label, extraCls = "") => {
-    const span = document.createElement("span");
-    span.className = `hop-chip ${extraCls}`;
-    span.textContent = label;
-    container.appendChild(span);
-  };
-  const addArrow = () => {
-    const a = document.createElement("span");
-    a.textContent = "→";
-    a.className = "muted";
-    container.appendChild(a);
-  };
-
-  addChip("Клиент (embed)", "local");
-  hops.forEach((h) => {
-    addArrow();
-    const label =
-      typeof h === "string"
-        ? h
-        : `${h.node_id} [${h.layer_start}-${h.layer_end}]${h.tee_enabled ? " TEE" : ""}`;
-    addChip(label, swapped ? "swap" : "");
-  });
-  addArrow();
-  addChip("Клиент (lm_head)", "local");
-}
-
-async function sendPrompt() {
-  const input = document.getElementById("prompt-input");
-  const rawPrompt = input.value.trim();
-  if (!rawPrompt && !attachedFiles.length) return;
-
-  const filePrefix = attachedFiles.length
-    ? attachedFiles.map((f) => `[File: ${f.name}]\n${f.content}`).join("\n\n") + "\n\n"
-    : "";
-  const prompt = filePrefix + rawPrompt;
-  const displayPrompt = attachedFiles.length
-    ? `${attachedFiles.map((f) => `📎 ${f.name}`).join("  ")}\n${rawPrompt}`
-    : rawPrompt;
-
-  attachedFiles = [];
-  renderAttachments();
-  input.value = "";
-  appendMsg("user", displayPrompt);
-  chatHistory.push({ role: "user", content: prompt });
-  const assistantEl = appendMsg("assistant", "");
-  const btn = document.getElementById("btn-send");
-  btn.disabled = true;
-
-  const payload = {
-    messages: chatHistory,
-    system_prompt: buildActiveSystemPrompt(),
-    max_new_tokens: parseInt(document.getElementById("num-tokens").value, 10) || 64,
-    require_tee: document.getElementById("chk-tee").checked,
-    spot_check_rate: document.getElementById("chk-spot").checked ? 1.0 : 0.1,
-    temperature: parseFloat(document.getElementById("num-temp").value) || 0.7,
-    top_p: 0.9,
-    repetition_penalty: parseFloat(document.getElementById("num-rep").value) || 1.15,
-    tensor_dtype: document.getElementById("sel-dtype").value,
-  };
-
-  let finalAssistantText = "";
-
-  try {
-    const resp = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n\n");
-      buffer = lines.pop();
-
-      for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
-        const ev = JSON.parse(line.slice(6));
-        if (ev.event === "chain_ready") {
-          renderChain(ev.hops);
-          document.getElementById("chain-metrics").textContent =
-            `${ev.tensor_dtype.toUpperCase()} • ~${ev.estimated_latency_ms} мс • ${ev.priority_tier}`;
-        } else if (ev.event === "token") {
-          if (typeof ev.full_text === "string") {
-            assistantEl.textContent = ev.full_text;
-            finalAssistantText = ev.full_text;
-          } else {
-            assistantEl.textContent += ev.text;
-            finalAssistantText += ev.text;
-          }
-          document.getElementById("chain-metrics").textContent =
-            `${ev.tok_per_sec} ток/с • шаг ${ev.step} • ${ev.hop_elapsed_ms} мс`;
-          const log = document.getElementById("chat-log");
-          log.scrollTop = log.scrollHeight;
-        } else if (ev.event === "done") {
-          finalAssistantText = ev.full_text || finalAssistantText;
-        } else if (ev.event === "hot_swap") {
-          renderChain(ev.new_hops, true);
-          appendMsg("event", `Горячая подмена: узел ${ev.failed_node} выпал — переключение на резерв + прогрев KV-кэша`);
-        } else if (ev.event === "spot_check") {
-          const ok = ev.cosine_similarity >= 0.98;
-          appendMsg(
-            ok ? "event" : "danger",
-            `Spot-Check (${ev.target} vs ${ev.reference}): cos_sim=${ev.cosine_similarity} → ${ev.action}`
-          );
-        } else if (ev.event === "error") {
-          appendMsg("danger", `Ошибка: ${ev.message}`);
-        }
-      }
-    }
-    if (finalAssistantText) {
-      chatHistory.push({ role: "assistant", content: finalAssistantText });
-    }
-    const curThread = getActiveThread();
-    if (curThread) {
-      curThread.messages = chatHistory.slice();
-      if (curThread.title === "New chat" && chatHistory.length > 0) {
-        curThread.title = chatHistory[0].content.slice(0, 28);
-      }
-      saveProjects();
-      renderProjectsAndThreads();
-    }
-  } catch (err) {
-    appendMsg("danger", `Сбой соединения: ${err}`);
-  } finally {
-    btn.disabled = false;
-    refreshStatus();
-  }
-}
-
-// Poll status
-async function refreshStatus() {
-  try {
-    const r = await fetch("/api/status");
-    const data = await r.json();
-    lastStatus = data;
-
-    renderServerTabs(data);
-
-    const srv = data.active_server || { name: "Main Swarm", tracker_url: "" };
-    const sbNetName = document.getElementById("sb-net-name");
-    if (sbNetName) sbNetName.textContent = srv.name;
-    const aliveCount = (data.seeds || []).filter((s) => s.alive).length;
-    const totalSeeds = (data.seeds || []).length;
-    document.getElementById("server-meta").textContent = data.online
-      ? `${aliveCount} онлайн • ${srv.tracker_url.replace(/^https?:\/\//, "")}`
-      : `Офлайн • ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
-    document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    document.getElementById("mode-badge").textContent = `${data.ui_mode || "demo"} • v1.0`;
-
-    // Bottom status bar
-    document.getElementById("sb-dot").className = `tab-dot ${data.online ? "online" : ""}`;
-    document.getElementById("sb-node").textContent = data.online
-      ? `${srv.name}: ${aliveCount}/${totalSeeds} узлов`
-      : `${srv.name}: офлайн`;
-    const totalCredits = (data.seeds || []).reduce((acc, s) => acc + (Number(s.credits) || 0), 0);
-    document.getElementById("sb-quota").textContent = `Квоты роя: ${Math.round(totalCredits)} кр.`;
-
-    if (data.active_model && data.active_model.name) {
-      const shortName = data.active_model.name.split("/").pop();
-      document.getElementById("badge-chat-model").textContent = shortName;
-      document.getElementById("chat-active-model-name").textContent = shortName;
-      const opt = document.getElementById("chat-active-model-opt");
-      if (opt) opt.textContent = shortName;
-      const logoSlot = document.getElementById("chat-header-model-logo");
-      if (logoSlot) logoSlot.innerHTML = getModelLogoHtml(data.active_model.name, 24);
-    }
-
-    document.getElementById("node-sum-online").textContent = `${aliveCount} / ${totalSeeds}`;
-    document.getElementById("node-sum-credits").textContent = `${Math.round(totalCredits)} кр.`;
-    document.getElementById("node-sum-audits").textContent = String((data.audit_log || []).length);
-
-    const banner = document.getElementById("offline-banner");
-    if (data.online === false) {
-      document.getElementById("offline-banner-text").textContent = `Трекер ${srv.tracker_url} недоступен: ${data.error || "нет ответа"}`;
-      banner.classList.remove("hidden");
-    } else {
-      banner.classList.add("hidden");
-    }
-
-    renderLobby(data);
-
-    // Clean Seeds table + Developer controls
-    const tbody = document.getElementById("seeds-tbody");
-    const devList = document.getElementById("dev-seeds-controls");
-    tbody.innerHTML = "";
-    devList.innerHTML = "";
-    (data.seeds || []).forEach((s) => {
-      const tr = document.createElement("tr");
-      const statusText = s.banned ? "Заблокирован" : s.alive ? "Онлайн" : "Офлайн";
-      const statusCls = s.banned || !s.alive ? "status-bad" : "status-ok";
-      tr.innerHTML = `
-        <td><strong>${escapeHtml(s.node_id)}</strong>${s.tee_enabled ? ' <span class="badge">TEE</span>' : ""}</td>
-        <td class="mono">[${s.layer_start}..${s.layer_end})</td>
-        <td class="mono">${s.latency_ms} мс</td>
-        <td class="mono">${Math.floor(s.uptime_sec)}с (${s.uptime_multiplier}x)</td>
-        <td class="mono">${s.credits} кр.</td>
-        <td class="${statusCls}"><strong>${statusText}</strong></td>
-      `;
-      tbody.appendChild(tr);
-
-      const devRow = document.createElement("div");
-      devRow.className = "dev-seed-row";
-      devRow.innerHTML = `
-        <span class="mono">${escapeHtml(s.node_id)} [${s.layer_start}..${s.layer_end})</span>
-        <div style="display:flex;gap:4px;">
-          <button class="btn ghost xs" onclick="toggleSeed('${escapeHtml(s.url)}', 'offline', true)">Убить</button>
-          <button class="btn ghost xs" onclick="toggleSeed('${escapeHtml(s.url)}', 'offline', false)">Поднять</button>
-          <button class="btn danger-outline xs" onclick="toggleSeed('${escapeHtml(s.url)}', 'malicious', true)">Саботаж</button>
-        </div>
-      `;
-      devList.appendChild(devRow);
-    });
-
-    // Audit log
-    const audit = document.getElementById("audit-log");
-    const logs = data.audit_log || [];
-    if (logs.length === 0) {
-      audit.textContent = "Проверок пока не было.";
-    } else {
-      audit.innerHTML = logs
-        .slice()
-        .reverse()
-        .map(
-          (a) =>
-            `<div class="audit-item"><strong>${escapeHtml(a.target)}</strong> vs ${escapeHtml(a.reference)} (${escapeHtml(a.layers)}) → cos=${a.cosine_similarity} [${escapeHtml(a.action)}]</div>`
-        )
-        .join("");
-    }
-  } catch (_) {}
-}
-
-window.toggleSeed = async function (url, action, value) {
-  const endpoint = action === "offline" ? "/api/seed/toggle_offline" : "/api/seed/toggle_malicious";
-  await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, value }),
-  });
-  refreshStatus();
-};
-
-// Projects & Chat Threads (persisted locally)
-const PROJECTS_KEY = "swarmlm_projects_v1";
 const DEFAULT_PROJECTS = [
-  { id: "proj-core", name: "swarm-lm", open: true, threads: [{ id: "t-1", title: "Architecture notes", messages: [] }] },
-  { id: "proj-code", name: "backend-api", open: false, threads: [{ id: "t-2", title: "FastAPI endpoints", messages: [] }] },
-  { id: "proj-personal", name: "personal", open: false, threads: [{ id: "t-3", title: "General chat", messages: [] }] },
+  { id: "proj-default", name: "workspace", path: "", open: true, threads: [{ id: "t-1", title: "New chat", messages: [] }] },
 ];
 
 function loadProjects() {
@@ -1115,6 +1445,167 @@ function getActiveThread() {
   return proj.threads.find((th) => th.id === activeThreadId) || proj.threads[0];
 }
 
+// In-app Project / Rename modal (zero browser window.prompt calls!)
+let projModalCallback = null;
+function openProjectDialog({ title, nameVal = "", pathVal = "", showPath = true, onSubmit }) {
+  document.getElementById("modal-project-title").textContent = title;
+  document.getElementById("inp-proj-name").value = nameVal;
+  document.getElementById("inp-proj-path").value = pathVal;
+  document.getElementById("field-proj-path").classList.toggle("hidden", !showPath);
+  projModalCallback = onSubmit;
+  openModal("modal-project");
+  setTimeout(() => document.getElementById("inp-proj-name").focus(), 40);
+}
+
+document.getElementById("form-project").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = document.getElementById("inp-proj-name").value.trim();
+  const path = document.getElementById("inp-proj-path").value.trim();
+  if (!name) return;
+  if (projModalCallback) {
+    await projModalCallback({ name, path });
+  }
+  closeModal("modal-project");
+});
+
+async function refreshWorkspaceTree() {
+  const proj = getActiveProject();
+  const rootPath = proj.path || serverCwd;
+  const labelEl = document.getElementById("ws-root-label");
+  const treeEl = document.getElementById("ws-tree");
+  if (!treeEl) return;
+
+  if (!rootPath) {
+    if (labelEl) labelEl.textContent = isRu() ? "Папка не выбрана" : "No folder bound";
+    treeEl.innerHTML = `<div class="muted" style="padding:12px;font-size:12px;">${isRu() ? "Укажите путь к папке проекта, чтобы просматривать и прикреплять код." : "Set a local folder path for this project to browse, edit, and attach code."}</div>`;
+    return;
+  }
+
+  if (labelEl) labelEl.textContent = rootPath;
+  try {
+    const resp = await fetch(`/api/workspace/tree?path=${encodeURIComponent(rootPath)}`);
+    if (!resp.ok) throw new Error(await resp.text());
+    const data = await resp.json();
+    const entries = data.entries || [];
+    if (!entries.length) {
+      treeEl.innerHTML = `<div class="muted" style="padding:12px;font-size:12px;">${isRu() ? "Папка пуста." : "Directory is empty."}</div>`;
+      return;
+    }
+
+    treeEl.innerHTML = entries
+      .map((ent) => {
+        const pad = 8 + ent.depth * 14;
+        if (ent.type === "dir") {
+          return `<div class="ws-tree-item ws-tree-dir" style="padding-left:${pad}px;">▸ ${escapeHtml(ent.name)}/</div>`;
+        }
+        const active = wsCurrentFileRel === ent.rel ? "active" : "";
+        return `<button type="button" class="ws-tree-item ${active}" style="padding-left:${pad}px;" data-ws-file="${escapeHtml(ent.rel)}"><span class="truncate">${escapeHtml(ent.name)}</span></button>`;
+      })
+      .join("");
+
+    treeEl.querySelectorAll("[data-ws-file]").forEach((btn) => {
+      btn.addEventListener("click", () => openWorkspaceFile(rootPath, btn.dataset.wsFile));
+    });
+  } catch (err) {
+    treeEl.innerHTML = `<div class="muted" style="padding:12px;font-size:12px;">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function openWorkspaceFile(rootPath, rel) {
+  try {
+    const resp = await fetch(`/api/workspace/file?root=${encodeURIComponent(rootPath)}&rel=${encodeURIComponent(rel)}`);
+    if (!resp.ok) throw new Error((await resp.json()).detail || "Could not read file");
+    const data = await resp.json();
+    wsCurrentFileRel = data.rel;
+    document.getElementById("ws-editor-filename").textContent = data.rel;
+    document.getElementById("ws-editor-textarea").value = data.content;
+    document.getElementById("ws-editor-wrap").classList.remove("hidden");
+    refreshWorkspaceTree();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+document.getElementById("btn-toggle-workspace").addEventListener("click", () => {
+  wsOpen = !wsOpen;
+  document.getElementById("workspace-pane").classList.toggle("hidden", !wsOpen);
+  if (wsOpen) refreshWorkspaceTree();
+});
+
+document.getElementById("btn-ws-refresh").addEventListener("click", refreshWorkspaceTree);
+
+document.getElementById("btn-ws-open-os").addEventListener("click", async () => {
+  const proj = getActiveProject();
+  const target = proj.path || serverCwd;
+  if (!target) return showToast(isRu() ? "Сначала укажите папку проекта" : "Bind a project folder first");
+  const r = await fetch("/api/workspace/open_folder", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: target }),
+  });
+  if (!r.ok) showToast(isRu() ? "Не удалось открыть папку" : "Could not open folder");
+});
+
+function promptBindProjectFolder() {
+  const proj = getActiveProject();
+  openProjectDialog({
+    title: isRu() ? "Настроить папку проекта" : "Configure Project Folder",
+    nameVal: proj.name,
+    pathVal: proj.path || serverCwd || "",
+    showPath: true,
+    onSubmit: async ({ name, path }) => {
+      if (path) {
+        const r = await fetch("/api/workspace/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path }),
+        });
+        if (!r.ok) {
+          showToast((await r.json()).detail || "Invalid folder");
+          return;
+        }
+        const v = await r.json();
+        proj.path = v.path;
+      } else {
+        proj.path = "";
+      }
+      proj.name = name;
+      saveProjects();
+      renderProjectsAndThreads();
+      if (wsOpen) refreshWorkspaceTree();
+    },
+  });
+}
+
+document.getElementById("btn-ws-change-dir").addEventListener("click", promptBindProjectFolder);
+document.getElementById("btn-bind-project-folder").addEventListener("click", promptBindProjectFolder);
+
+document.getElementById("btn-ws-save-file").addEventListener("click", async () => {
+  const proj = getActiveProject();
+  const root = proj.path || serverCwd;
+  if (!root || !wsCurrentFileRel) return;
+  const content = document.getElementById("ws-editor-textarea").value;
+  const r = await fetch("/api/workspace/save_file", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ root, rel: wsCurrentFileRel, content }),
+  });
+  if (r.ok) {
+    showToast(isRu() ? `Сохранено: ${wsCurrentFileRel}` : `Saved: ${wsCurrentFileRel}`);
+  } else {
+    showToast(isRu() ? "Ошибка сохранения файла" : "Failed to save file");
+  }
+});
+
+document.getElementById("btn-ws-attach-file").addEventListener("click", () => {
+  if (!wsCurrentFileRel) return;
+  const content = document.getElementById("ws-editor-textarea").value.slice(0, 8000);
+  attachedFiles.push({ name: wsCurrentFileRel, content });
+  renderAttachments();
+  syncComposerHeight();
+  showToast(isRu() ? `Добавлено в контекст: ${wsCurrentFileRel}` : `Attached to chat: ${wsCurrentFileRel}`);
+});
+
 const ctxMenuEl = document.getElementById("ctx-menu");
 function closeCtxMenu() {
   if (ctxMenuEl) ctxMenuEl.classList.add("hidden");
@@ -1130,87 +1621,57 @@ function openActionMenu(anchorEl, items, coords = null) {
   ctxMenuEl.innerHTML = items
     .map((it, idx) => {
       if (it.divider) return `<div class="ctx-menu-divider"></div>`;
-      if (it.header) return `<div class="ctx-menu-header">${escapeHtml(it.header)}</div>`;
-      if (it.toggle) {
-        return `<button type="button" class="ctx-menu-item" data-ctx-idx="${idx}" data-keep-open="1"><span>${escapeHtml(it.label)}</span><span class="ctx-toggle-check ${it.checked ? "on" : ""}">✓</span></button>`;
-      }
       return `<button type="button" class="ctx-menu-item ${it.danger ? "danger" : ""}" data-ctx-idx="${idx}">${escapeHtml(it.label)}</button>`;
     })
     .join("");
   ctxMenuEl.classList.remove("hidden");
   const rect = anchorEl ? anchorEl.getBoundingClientRect() : null;
-  const x = coords ? coords.x : Math.min(window.innerWidth - 230, rect.left);
-  const y = coords ? coords.y : Math.min(window.innerHeight - 300, rect.bottom + 4);
+  const x = coords ? coords.x : Math.min(window.innerWidth - 210, rect.left);
+  const y = coords ? coords.y : Math.min(window.innerHeight - 240, rect.bottom + 4);
   ctxMenuEl.style.left = `${Math.max(8, x)}px`;
   ctxMenuEl.style.top = `${Math.max(8, y)}px`;
   ctxMenuEl.querySelectorAll("[data-ctx-idx]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
+    btn.addEventListener("click", () => {
       const item = items[Number(btn.dataset.ctxIdx)];
-      if (btn.dataset.keepOpen) {
-        e.stopPropagation();
-        item.action();
-        openActionMenu(anchorEl, getProjectMenuItems(getActiveProject()), coords);
-      } else {
-        closeCtxMenu();
-        item.action();
-      }
+      closeCtxMenu();
+      if (item?.action) item.action();
     });
   });
 }
 
 function getProjectMenuItems(p) {
-  const pluginToggles = plugins
-    .filter((pl) => pl.installed)
-    .map((pl) => ({
-      toggle: true,
-      label: pl.name,
-      checked: !!pl.enabled,
-      action: () => {
-        pl.enabled = !pl.enabled;
-        try { localStorage.setItem(PLUGINS_STORAGE_KEY, JSON.stringify(plugins)); } catch (_) {}
-        showToast(`${pl.name}: ${pl.enabled ? "ON" : "OFF"}`);
-      },
-    }));
   return [
     {
-      label: p.pinned ? "Unpin project" : "Pin project",
+      label: isRu() ? "Настроить папку / имя" : "Edit name & folder",
       action: () => {
-        p.pinned = !p.pinned;
-        saveProjects();
-        renderProjectsAndThreads();
+        activeProjectId = p.id;
+        promptBindProjectFolder();
       },
     },
     {
-      label: "Rename project",
-      action: () => {
-        const n = window.prompt("Rename project:", p.name);
-        if (n && n.trim()) {
-          p.name = n.trim();
-          saveProjects();
-          renderProjectsAndThreads();
-        }
+      label: isRu() ? "Открыть в проводнике" : "Open in Explorer",
+      action: async () => {
+        const target = p.path || serverCwd;
+        if (!target) return showToast(isRu() ? "Папка не привязана" : "No folder bound");
+        await fetch("/api/workspace/open_folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: target }),
+        });
       },
     },
-    {
-      label: "Open folder",
-      action: () => showToast(`Folder: C:\\Projects\\${p.name}`),
-    },
-    { divider: true },
-    { header: "Active Plugins" },
-    ...pluginToggles,
     { divider: true },
     {
-      label: "Delete project",
+      label: isRu() ? "Удалить проект" : "Delete project",
       danger: true,
       action: () => {
-        if (projects.length <= 1) return showToast("Keep at least one project");
+        if (projects.length <= 1) return showToast(isRu() ? "Должен остаться хотя бы один проект" : "Keep at least one project");
         projects = projects.filter((x) => x.id !== p.id);
         activeProjectId = projects[0].id;
         activeThreadId = projects[0].threads[0].id;
         saveProjects();
         loadActiveThreadToChat();
         renderProjectsAndThreads();
-        showToast(`Deleted "${p.name}"`);
       },
     },
   ];
@@ -1219,40 +1680,31 @@ function getProjectMenuItems(p) {
 function getThreadMenuItems(p, th) {
   return [
     {
-      label: th.pinned ? "Unpin chat" : "Pin chat",
+      label: isRu() ? "Переименовать чат" : "Rename chat",
       action: () => {
-        th.pinned = !th.pinned;
-        saveProjects();
-        renderProjectsAndThreads();
+        openProjectDialog({
+          title: isRu() ? "Переименовать чат" : "Rename Chat",
+          nameVal: th.title,
+          showPath: false,
+          onSubmit: async ({ name }) => {
+            th.title = name;
+            saveProjects();
+            renderProjectsAndThreads();
+          },
+        });
       },
-    },
-    {
-      label: "Rename",
-      action: () => {
-        const n = window.prompt("Rename chat:", th.title);
-        if (n && n.trim()) {
-          th.title = n.trim();
-          saveProjects();
-          renderProjectsAndThreads();
-        }
-      },
-    },
-    {
-      label: "Open folder",
-      action: () => showToast(`Folder: C:\\Projects\\${p.name}`),
     },
     { divider: true },
     {
-      label: "Delete chat",
+      label: isRu() ? "Удалить чат" : "Delete chat",
       danger: true,
       action: () => {
         p.threads = p.threads.filter((x) => x.id !== th.id);
-        if (!p.threads.length) p.threads.push({ id: `t-${Date.now()}`, title: "New chat", messages: [] });
+        if (!p.threads.length) p.threads.push({ id: `t-${Date.now()}`, title: t("new_chat"), messages: [] });
         activeThreadId = p.threads[0].id;
         saveProjects();
         loadActiveThreadToChat();
         renderProjectsAndThreads();
-        showToast("Chat deleted");
       },
     },
   ];
@@ -1270,21 +1722,24 @@ function renderProjectsAndThreads() {
   if (threadTitleEl && activeTh) threadTitleEl.textContent = activeTh.title;
   const titleEl = document.getElementById("chat-proj-title");
   if (titleEl) titleEl.textContent = activeProj.name;
+  const pathHintEl = document.getElementById("chat-proj-path-hint");
+  if (pathHintEl) {
+    const p = activeProj.path || serverCwd || "";
+    pathHintEl.textContent = p ? `· ${p}` : "";
+  }
 
-  const sortedProjs = [...projects].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-  list.innerHTML = sortedProjs
+  list.innerHTML = projects
     .map((p) => {
       const isOpen = p.open !== false;
-      const sortedThreads = [...p.threads].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
       const threadsHtml = isOpen
-        ? sortedThreads
+        ? p.threads
             .map((th) => {
               const isAct = p.id === activeProjectId && th.id === activeThreadId;
               return `
                 <div class="proj-thread-wrap ${isAct ? "active" : ""}" data-proj-id="${escapeHtml(p.id)}" data-thread-id="${escapeHtml(th.id)}">
-                  <span class="truncate">${th.pinned ? "📌 " : ""}${escapeHtml(th.title)}</span>
+                  <span class="truncate">${escapeHtml(th.title)}</span>
                   <span class="proj-row-actions">
-                    <button type="button" class="sub-ghost-icon" style="width:20px;height:20px;" data-menu-trigger="thread" data-proj-id="${escapeHtml(p.id)}" data-thread-id="${escapeHtml(th.id)}" title="Chat actions">⋯</button>
+                    <button type="button" class="sub-ghost-icon" style="width:20px;height:20px;" data-menu-trigger="thread" data-proj-id="${escapeHtml(p.id)}" data-thread-id="${escapeHtml(th.id)}">⋯</button>
                   </span>
                 </div>`;
             })
@@ -1294,16 +1749,15 @@ function renderProjectsAndThreads() {
         <div>
           <div class="proj-folder-row ${p.id === activeProjectId ? "active" : ""}" data-toggle-proj="${escapeHtml(p.id)}">
             <span class="proj-folder-left">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:${isOpen ? "rotate(0deg)" : "rotate(-90deg)"};transition:transform 0.14s;"><polyline points="6 9 12 15 18 9"/></svg>
-              <span class="truncate">${p.pinned ? "📌 " : ""}${escapeHtml(p.name)}</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform:${isOpen ? "rotate(0deg)" : "rotate(-90deg)"};transition:transform 0.14s;"><polyline points="6 9 12 15 18 9"/></svg>
+              <span class="truncate">${escapeHtml(p.name)}</span>
             </span>
             <span class="proj-row-actions">
-              <button type="button" class="sub-ghost-icon" style="width:20px;height:20px;" data-menu-trigger="proj" data-proj-id="${escapeHtml(p.id)}" title="Project actions">⋯</button>
+              <button type="button" class="sub-ghost-icon" style="width:20px;height:20px;" data-menu-trigger="proj" data-proj-id="${escapeHtml(p.id)}">⋯</button>
             </span>
           </div>
           ${threadsHtml}
-        </div>
-      `;
+        </div>`;
     })
     .join("");
 
@@ -1316,12 +1770,8 @@ function renderProjectsAndThreads() {
         activeProjectId = p.id;
         saveProjects();
         renderProjectsAndThreads();
+        if (wsOpen) refreshWorkspaceTree();
       }
-    });
-    row.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      const p = projects.find((x) => x.id === row.dataset.toggleProj);
-      if (p) openActionMenu(null, getProjectMenuItems(p), { x: e.clientX, y: e.clientY });
     });
   });
 
@@ -1334,12 +1784,7 @@ function renderProjectsAndThreads() {
       switchTab("chat");
       loadActiveThreadToChat();
       renderProjectsAndThreads();
-    });
-    row.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      const p = projects.find((x) => x.id === row.dataset.projId);
-      const th = p && p.threads.find((x) => x.id === row.dataset.threadId);
-      if (p && th) openActionMenu(null, getThreadMenuItems(p, th), { x: e.clientX, y: e.clientY });
+      if (wsOpen) refreshWorkspaceTree();
     });
   });
 
@@ -1355,21 +1800,17 @@ function renderProjectsAndThreads() {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const p = projects.find((x) => x.id === btn.dataset.projId);
-      const th = p && p.threads.find((x) => x.id === btn.dataset.threadId);
+      const th = p?.threads.find((x) => x.id === btn.dataset.threadId);
       if (p && th) openActionMenu(btn, getThreadMenuItems(p, th));
     });
   });
 }
 
-const btnChatProjMenu = document.getElementById("btn-chat-proj-menu");
-if (btnChatProjMenu) {
-  btnChatProjMenu.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openActionMenu(btnChatProjMenu, getProjectMenuItems(getActiveProject()));
-  });
-}
+document.getElementById("btn-chat-proj-menu").addEventListener("click", (e) => {
+  e.stopPropagation();
+  openActionMenu(e.currentTarget, getProjectMenuItems(getActiveProject()));
+});
 
-// Toggle Chat submenu collapse when clicking chevron
 const chatChev = document.getElementById("chat-chevron");
 const chatSubmenu = document.getElementById("chat-submenu");
 if (chatChev && chatSubmenu) {
@@ -1380,42 +1821,66 @@ if (chatChev && chatSubmenu) {
   });
 }
 
-function loadActiveThreadToChat() {
-  const th = getActiveThread();
-  chatHistory = (th.messages || []).slice();
-  const log = document.getElementById("chat-log");
-  log.querySelectorAll(".msg").forEach((m) => m.remove());
-  const empty = document.getElementById("chat-empty-state");
-  if (chatHistory.length === 0) {
-    if (empty) empty.classList.remove("hidden");
-  } else {
-    if (empty) empty.classList.add("hidden");
-    chatHistory.forEach((m) => appendMsg(m.role === "user" ? "user" : "assistant", m.content));
-  }
-}
-
-const btnFilterProj = document.getElementById("btn-filter-projects");
-if (btnFilterProj) {
-  btnFilterProj.addEventListener("click", () => {
-    const anyClosed = projects.some((p) => p.open === false);
-    projects.forEach((p) => { p.open = anyClosed; });
-    saveProjects();
-    renderProjectsAndThreads();
-  });
-}
+document.getElementById("btn-filter-projects").addEventListener("click", () => {
+  const anyClosed = projects.some((p) => p.open === false);
+  projects.forEach((p) => { p.open = anyClosed; });
+  saveProjects();
+  renderProjectsAndThreads();
+});
 
 document.getElementById("btn-new-project").addEventListener("click", () => {
-  const name = window.prompt("Project name:", "new-project");
-  if (!name || !name.trim()) return;
-  const proj = { id: `proj-${Date.now()}`, name: name.trim(), open: true, threads: [{ id: `t-${Date.now()}`, title: "New chat", messages: [] }] };
-  projects.unshift(proj);
-  activeProjectId = proj.id;
-  activeThreadId = proj.threads[0].id;
+  openProjectDialog({
+    title: isRu() ? "Новый проект" : "New Project",
+    nameVal: "",
+    pathVal: serverCwd || "",
+    showPath: true,
+    onSubmit: async ({ name, path }) => {
+      let resolvedPath = "";
+      if (path) {
+        const r = await fetch("/api/workspace/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path }),
+        });
+        if (r.ok) {
+          resolvedPath = (await r.json()).path;
+        } else {
+          showToast((await r.json()).detail || "Folder not found");
+          return;
+        }
+      }
+      const proj = {
+        id: `proj-${Date.now()}`,
+        name,
+        path: resolvedPath,
+        open: true,
+        threads: [{ id: `t-${Date.now()}`, title: t("new_chat"), messages: [] }],
+      };
+      projects.unshift(proj);
+      activeProjectId = proj.id;
+      activeThreadId = proj.threads[0].id;
+      saveProjects();
+      loadActiveThreadToChat();
+      renderProjectsAndThreads();
+      if (wsOpen) refreshWorkspaceTree();
+    },
+  });
+});
+
+document.getElementById("btn-new-chat").addEventListener("click", () => {
+  const proj = getActiveProject();
+  const th = { id: `t-${Date.now()}`, title: t("new_chat"), messages: [] };
+  proj.threads.unshift(th);
+  activeThreadId = th.id;
   saveProjects();
+  switchTab("chat");
   loadActiveThreadToChat();
   renderProjectsAndThreads();
-  showToast(`Project "${proj.name}" created`);
 });
+
+// ============================================================
+// CHAT STREAMING, ATTACHMENTS & STOP BUTTON
+// ============================================================
 
 let attachedFiles = [];
 
@@ -1438,27 +1903,231 @@ function renderAttachments() {
     b.addEventListener("click", () => {
       attachedFiles.splice(Number(b.dataset.rmFile), 1);
       renderAttachments();
+      syncComposerHeight();
     });
   });
 }
 
 document.getElementById("btn-attach-ctx").addEventListener("click", () => {
-  const fileInp = document.getElementById("file-attach-input");
-  if (fileInp) fileInp.click();
+  document.getElementById("file-attach-input")?.click();
 });
 
-const fileAttachInput = document.getElementById("file-attach-input");
-if (fileAttachInput) {
-  fileAttachInput.addEventListener("change", async (e) => {
-    for (const file of Array.from(e.target.files || [])) {
-      try {
-        const text = (await file.text()).slice(0, 6000);
-        attachedFiles.push({ name: file.name, content: text });
-      } catch (_) {}
-    }
-    e.target.value = "";
-    renderAttachments();
+document.getElementById("file-attach-input").addEventListener("change", async (e) => {
+  for (const file of Array.from(e.target.files || [])) {
+    try {
+      const text = (await file.text()).slice(0, 8000);
+      attachedFiles.push({ name: file.name, content: text });
+    } catch (_) {}
+  }
+  e.target.value = "";
+  renderAttachments();
+  syncComposerHeight();
+});
+
+function appendMsg(cls, text) {
+  const empty = document.getElementById("chat-empty-state");
+  if (empty) empty.classList.add("hidden");
+  const log = document.getElementById("chat-log");
+  const div = document.createElement("div");
+  div.className = `msg ${cls}`;
+  if (cls === "assistant") {
+    div.innerHTML = renderMarkdownSafe(text);
+    bindCodeCopyButtons(div);
+  } else {
+    div.textContent = text;
+  }
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+function loadActiveThreadToChat() {
+  const th = getActiveThread();
+  chatHistory = (th.messages || []).slice();
+  const log = document.getElementById("chat-log");
+  log.querySelectorAll(".msg").forEach((m) => m.remove());
+  const empty = document.getElementById("chat-empty-state");
+  if (chatHistory.length === 0) {
+    if (empty) empty.classList.remove("hidden");
+  } else {
+    if (empty) empty.classList.add("hidden");
+    chatHistory.forEach((m) => appendMsg(m.role === "user" ? "user" : "assistant", m.content));
+  }
+}
+
+function renderChain(hops, swapped = false) {
+  const container = document.getElementById("chain-nodes");
+  container.innerHTML = "";
+  const addChip = (label, extraCls = "") => {
+    const span = document.createElement("span");
+    span.className = `hop-chip ${extraCls}`;
+    span.textContent = label;
+    container.appendChild(span);
+  };
+  const addArrow = () => {
+    const a = document.createElement("span");
+    a.textContent = "→";
+    a.className = "muted";
+    container.appendChild(a);
+  };
+
+  addChip("Local (embed)", "local");
+  hops.forEach((h) => {
+    addArrow();
+    const label = typeof h === "string" ? h : `${h.node_id} [${h.layer_start}-${h.layer_end}]${h.tee_enabled ? " TEE" : ""}`;
+    addChip(label, swapped ? "swap" : "");
   });
+  addArrow();
+  addChip("Local (lm_head)", "local");
+}
+
+function setStreamingUI(streaming) {
+  const btn = document.getElementById("btn-send");
+  const arrow = document.getElementById("icon-send-arrow");
+  const stop = document.getElementById("icon-send-stop");
+  if (!btn || !arrow || !stop) return;
+  btn.classList.toggle("streaming", streaming);
+  arrow.classList.toggle("hidden", streaming);
+  stop.classList.toggle("hidden", !streaming);
+  btn.title = streaming ? t("stop") : t("send");
+  btn.setAttribute("aria-label", streaming ? t("stop") : t("send"));
+}
+
+async function sendPrompt() {
+  if (activeAbortController) {
+    activeAbortController.abort();
+    return;
+  }
+
+  const input = document.getElementById("prompt-input");
+  const rawPrompt = input.value.trim();
+  if (!rawPrompt && !attachedFiles.length) return;
+
+  const filePrefix = attachedFiles.length
+    ? attachedFiles.map((f) => `[File: ${f.name}]\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n") + "\n\n"
+    : "";
+  const prompt = filePrefix + rawPrompt;
+  const displayPrompt = attachedFiles.length
+    ? `${attachedFiles.map((f) => `[${f.name}]`).join("  ")}\n${rawPrompt}`
+    : rawPrompt;
+
+  attachedFiles = [];
+  renderAttachments();
+  input.value = "";
+  syncComposerHeight();
+
+  appendMsg("user", displayPrompt);
+  chatHistory.push({ role: "user", content: prompt });
+  const assistantEl = appendMsg("assistant", "");
+
+  const controller = new AbortController();
+  activeAbortController = controller;
+  setStreamingUI(true);
+
+  const payload = {
+    messages: chatHistory,
+    system_prompt: buildActiveSystemPrompt(),
+    max_new_tokens: parseInt(document.getElementById("num-tokens").value, 10) || 256,
+    require_tee: document.getElementById("chk-tee").checked,
+    spot_check_rate: document.getElementById("chk-spot").checked ? 0.35 : 0.0,
+    temperature: parseFloat(document.getElementById("num-temp").value) || 0.7,
+    top_p: 0.9,
+    repetition_penalty: parseFloat(document.getElementById("num-rep").value) || 1.15,
+    tensor_dtype: document.getElementById("sel-dtype").value,
+  };
+
+  let finalAssistantText = "";
+
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try { msg = (await resp.json()).detail || msg; } catch (_) {}
+      throw new Error(msg);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n\n");
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.event === "chain_ready") {
+          renderChain(ev.hops);
+          document.getElementById("chain-metrics").textContent =
+            `${ev.tensor_dtype.toUpperCase()} · ~${ev.estimated_latency_ms} ${t("ms_unit")} · ${ev.priority_tier}`;
+        } else if (ev.event === "token") {
+          if (typeof ev.full_text === "string") {
+            finalAssistantText = ev.full_text;
+          } else {
+            finalAssistantText += ev.text;
+          }
+          assistantEl.innerHTML = renderMarkdownSafe(finalAssistantText);
+          bindCodeCopyButtons(assistantEl);
+          document.getElementById("chain-metrics").textContent =
+            `${ev.tok_per_sec} ${t("toks_unit")} · #${ev.step} · ${ev.hop_elapsed_ms} ${t("ms_unit")}`;
+          const log = document.getElementById("chat-log");
+          log.scrollTop = log.scrollHeight;
+        } else if (ev.event === "done") {
+          finalAssistantText = ev.full_text || finalAssistantText;
+          assistantEl.innerHTML = renderMarkdownSafe(finalAssistantText);
+          bindCodeCopyButtons(assistantEl);
+        } else if (ev.event === "hot_swap") {
+          renderChain(ev.new_hops, true);
+          appendMsg("event", isRu()
+            ? `Горячая подмена: узел ${ev.failed_node} выпал — переключение на резерв`
+            : `Hot-swap failover: peer ${ev.failed_node} dropped — switched to backup`);
+        } else if (ev.event === "spot_check") {
+          const ok = ev.cosine_similarity >= 0.98;
+          appendMsg(
+            ok ? "event" : "danger",
+            `Spot-Check (${ev.target} vs ${ev.reference}): cos_sim=${ev.cosine_similarity} → ${ev.action}`
+          );
+        } else if (ev.event === "error") {
+          appendMsg("danger", ev.message);
+        }
+      }
+    }
+
+    if (finalAssistantText) {
+      chatHistory.push({ role: "assistant", content: finalAssistantText });
+    }
+    const curThread = getActiveThread();
+    if (curThread) {
+      curThread.messages = chatHistory.slice();
+      if ((curThread.title === "New chat" || curThread.title === "Новый чат") && rawPrompt) {
+        curThread.title = rawPrompt.slice(0, 32);
+      }
+      saveProjects();
+      renderProjectsAndThreads();
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      if (finalAssistantText) {
+        chatHistory.push({ role: "assistant", content: finalAssistantText });
+      }
+    } else {
+      appendMsg("danger", String(err.message || err));
+    }
+  } finally {
+    activeAbortController = null;
+    setStreamingUI(false);
+    syncComposerHeight();
+    refreshStatus();
+  }
 }
 
 const promptTextarea = document.getElementById("prompt-input");
@@ -1467,8 +2136,9 @@ function syncComposerHeight() {
   if (!promptTextarea) return;
   promptTextarea.style.height = "auto";
   promptTextarea.style.height = `${Math.min(150, promptTextarea.scrollHeight)}px`;
-  if (sendBtnEl) {
-    sendBtnEl.style.opacity = promptTextarea.value.trim() || attachedFiles.length ? "1" : "0.42";
+  if (sendBtnEl && !activeAbortController) {
+    const hasInput = Boolean(promptTextarea.value.trim() || attachedFiles.length);
+    sendBtnEl.style.opacity = hasInput ? "1" : "0.4";
   }
 }
 if (promptTextarea) {
@@ -1490,70 +2160,152 @@ document.getElementById("btn-toggle-chat-opts").addEventListener("click", () => 
 
 document.querySelectorAll(".suggestion-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.getElementById("prompt-input").value = btn.dataset.suggest;
+    document.getElementById("prompt-input").value = btn.dataset.suggest || btn.textContent;
     sendPrompt();
   });
 });
 
-document.getElementById("btn-new-chat").addEventListener("click", () => {
-  const proj = getActiveProject();
-  const th = { id: `t-${Date.now()}`, title: "New chat", messages: [] };
-  proj.threads.unshift(th);
-  activeThreadId = th.id;
-  saveProjects();
-  switchTab("chat");
-  loadActiveThreadToChat();
-  renderProjectsAndThreads();
-});
+// ============================================================
+// NODE MANAGEMENT, CACHE & POLLING
+// ============================================================
 
-document.getElementById("btn-chaos").addEventListener("click", async () => {
-  if (!lastStatus || !lastStatus.seeds.length) return;
-  const target = lastStatus.seeds.find((s) => s.node_id === "seed-2") || lastStatus.seeds[0];
-  if (target) {
-    await window.toggleSeed(target.url, "offline", true);
-    appendMsg("event", `Хаос-тест: сид ${target.node_id} переведён в OFFLINE`);
-  }
-});
+function renderNodeTable(data) {
+  const seeds = data.seeds || [];
+  const aliveCount = seeds.filter((s) => s.alive).length;
+  const totalSeeds = seeds.length;
+  const totalCredits = seeds.reduce((acc, s) => acc + (Number(s.credits) || 0), 0);
 
-document.getElementById("btn-revive").addEventListener("click", async () => {
-  if (!lastStatus) return;
-  for (const s of lastStatus.seeds) {
-    await window.toggleSeed(s.url, "offline", false);
-    await window.toggleSeed(s.url, "malicious", false);
+  document.getElementById("node-sum-online").textContent = `${aliveCount} / ${totalSeeds}`;
+  document.getElementById("node-sum-credits").textContent = `${Math.round(totalCredits)} ${t("cr_unit")}`;
+  document.getElementById("node-sum-audits").textContent = String((data.audit_log || []).length);
+
+  // Show Resume button if all local seeds are offline
+  const btnResume = document.getElementById("btn-resume-node");
+  const btnLeave = document.getElementById("btn-leave-node");
+  if (btnResume && btnLeave && totalSeeds > 0) {
+    const allOff = aliveCount === 0;
+    btnResume.classList.toggle("hidden", !allOff);
+    btnLeave.classList.toggle("hidden", allOff);
   }
-  appendMsg("event", "Все локальные сиды восстановлены");
-});
+
+  const tbody = document.getElementById("seeds-tbody");
+  tbody.innerHTML = "";
+  seeds.forEach((s) => {
+    const tr = document.createElement("tr");
+    const statusText = s.banned ? t("banned") : s.alive ? t("online") : t("offline");
+    const statusCls = s.banned || !s.alive ? "status-bad" : "status-ok";
+    tr.innerHTML = `
+      <td><strong>${escapeHtml(s.node_id)}</strong>${s.tee_enabled ? ' <span class="badge">TEE</span>' : ""}</td>
+      <td class="mono">[${s.layer_start}..${s.layer_end})</td>
+      <td class="mono">${s.latency_ms} ${t("ms_unit")}</td>
+      <td class="mono">${Math.floor(s.uptime_sec)}s (${s.uptime_multiplier}x)</td>
+      <td class="mono">${s.credits} ${t("cr_unit")}</td>
+      <td class="${statusCls}"><strong>${escapeHtml(statusText)}</strong></td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  const audit = document.getElementById("audit-log");
+  const logs = data.audit_log || [];
+  if (logs.length === 0) {
+    audit.textContent = t("audit_empty");
+  } else {
+    audit.innerHTML = logs
+      .slice()
+      .reverse()
+      .map(
+        (a) =>
+          `<div class="audit-item"><strong>${escapeHtml(a.target)}</strong> vs ${escapeHtml(a.reference)} (${escapeHtml(a.layers)}) → cos=${a.cosine_similarity} [${escapeHtml(a.action)}]</div>`
+      )
+      .join("");
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const r = await fetch("/api/status");
+    const data = await r.json();
+    lastStatus = data;
+    if (data.cwd && !serverCwd) {
+      serverCwd = data.cwd;
+      renderProjectsAndThreads();
+    }
+
+    renderServerTabs(data);
+
+    // Loading progress banner for real mode first-run model download/load
+    const loadBanner = document.getElementById("loading-banner");
+    if (data.loading && data.loading.status === "loading") {
+      loadBanner.classList.remove("hidden");
+      document.getElementById("loading-banner-text").textContent = data.loading.message || "Loading model...";
+      const pct = Math.max(0, Math.min(100, Number(data.loading.progress || 0)));
+      document.getElementById("loading-banner-pct").textContent = `${pct}%`;
+      document.getElementById("loading-bar-fill").style.width = `${pct}%`;
+    } else if (data.loading && data.loading.status === "error") {
+      loadBanner.classList.remove("hidden");
+      document.getElementById("loading-banner-text").textContent = data.loading.message || data.loading.error;
+      document.getElementById("loading-banner-pct").textContent = "ERR";
+      document.getElementById("loading-bar-fill").style.width = "100%";
+    } else {
+      loadBanner.classList.add("hidden");
+    }
+
+    const srv = data.active_server || { name: "Main Swarm", tracker_url: "" };
+    const sbNetName = document.getElementById("sb-net-name");
+    if (sbNetName) sbNetName.textContent = srv.name;
+
+    const aliveCount = (data.seeds || []).filter((s) => s.alive).length;
+    const totalSeeds = (data.seeds || []).length;
+    document.getElementById("server-meta").textContent = data.online
+      ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
+      : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
+    document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
+    document.getElementById("mode-badge").textContent = `v${data.version || "1.0.0"}`;
+
+    document.getElementById("sb-dot").className = `tab-dot ${data.online ? "online" : ""}`;
+    document.getElementById("sb-node").textContent = data.online
+      ? `${srv.name}: ${aliveCount}/${totalSeeds}`
+      : `${srv.name}: ${t("offline")}`;
+
+    const totalCredits = (data.seeds || []).reduce((acc, s) => acc + (Number(s.credits) || 0), 0);
+    document.getElementById("sb-quota").textContent = `${t("quota_prefix")}: ${Math.round(totalCredits)} ${t("cr_unit")}`;
+
+    const banner = document.getElementById("offline-banner");
+    if (data.online === false) {
+      document.getElementById("offline-banner-text").textContent = `${srv.tracker_url}: ${data.error || t("offline")}`;
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+
+    renderLobby(data);
+    renderNodeTable(data);
+  } catch (_) {}
+}
 
 document.getElementById("rng-power").addEventListener("input", (e) => {
   document.getElementById("lbl-power").textContent = `${e.target.value}%`;
 });
-document.getElementById("rng-latency").addEventListener("input", (e) => {
-  document.getElementById("lbl-latency").textContent = `${e.target.value} мс`;
-});
+
 document.getElementById("btn-apply-limits").addEventListener("click", async () => {
   if (!lastStatus) return;
   const power = parseInt(document.getElementById("rng-power").value, 10);
-  const lat = parseFloat(document.getElementById("rng-latency").value);
-  for (const s of lastStatus.seeds) {
+  for (const s of lastStatus.seeds || []) {
     await fetch("/api/seed/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: s.url, power_limit_pct: power, latency_ms: lat }),
+      body: JSON.stringify({ url: s.url, power_limit_pct: power }),
     });
   }
-  showToast("Лимиты применены ко всем сидам");
+  showToast(isRu() ? `Лимит нагрузки ${power}% применён` : `Power limit ${power}% applied`);
   refreshStatus();
 });
-
-// Model Weights Cache & Leave Node Modal
-let lastCacheStats = null;
 
 async function refreshCacheStats() {
   try {
     const resp = await fetch("/api/cache");
     if (!resp.ok) return null;
     const data = await resp.json();
-    lastCacheStats = data;
     const pathEl = document.getElementById("cache-dir-path");
     const sizeEl = document.getElementById("cache-total-size");
     const leaveSizeEl = document.getElementById("leave-node-cache-size");
@@ -1562,16 +2314,16 @@ async function refreshCacheStats() {
     if (sizeEl) sizeEl.textContent = data.total_human || "0 B";
     if (leaveSizeEl) leaveSizeEl.textContent = data.total_human || "0 B";
     if (listEl) {
-      if (!data.models || !data.models.length) {
-        listEl.innerHTML = `<span class="muted">${appSettings.lang === "ru" ? "Кэш пуст — веса моделей не скачаны." : "Cache is empty — no model shards stored."}</span>`;
+      if (!data.models?.length) {
+        listEl.innerHTML = `<span class="muted">${isRu() ? "Кэш пуст — веса моделей не скачаны." : "Cache is empty — no model shards stored."}</span>`;
       } else {
         listEl.innerHTML = data.models
           .map(
             (m) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:8px;background:rgba(255,255,255,0.03);">
-            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.name)}</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:7px;background:rgba(255,255,255,0.03);">
+            <span class="mono truncate">${escapeHtml(m.name)}</span>
             <span style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-              <span class="muted mono">${escapeHtml(m.human)} (${m.shard_count} shards)</span>
+              <span class="muted mono">${escapeHtml(m.human)} (${m.shard_count})</span>
               <button type="button" class="btn danger-outline xs" data-clear-model="${escapeHtml(m.name)}">×</button>
             </span>
           </div>`
@@ -1587,11 +2339,7 @@ async function refreshCacheStats() {
             });
             const res = await r.json();
             await refreshCacheStats();
-            showToast(
-              appSettings.lang === "ru"
-                ? `Удалены веса ${name} (освобождено ${res.freed_human})`
-                : `Deleted ${name} weights (freed ${res.freed_human})`
-            );
+            showToast(isRu() ? `Удалён кэш ${name} (${res.freed_human})` : `Deleted ${name} (${res.freed_human})`);
           });
         });
       }
@@ -1603,7 +2351,7 @@ async function refreshCacheStats() {
 }
 
 async function stopLocalNode(deleteWeights) {
-  const seedUrls = lastStatus && Array.isArray(lastStatus.seeds) ? lastStatus.seeds.map((s) => s.url) : [];
+  const seedUrls = (lastStatus?.seeds || []).map((s) => s.url);
   const resp = await fetch("/api/node/stop", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1611,61 +2359,57 @@ async function stopLocalNode(deleteWeights) {
   });
   const res = await resp.json();
   await refreshCacheStats();
-  refreshStatus();
-  if (res.deleted_weights) {
-    showToast(
-      appSettings.lang === "ru"
-        ? `Нода остановлена, кэш очищен (освобождено ${res.freed_human})`
-        : `Node stopped and weights deleted (freed ${res.freed_human})`
-    );
-  } else {
-    showToast(appSettings.lang === "ru" ? "Нода остановлена (веса сохранены в кэше)" : "Node stopped (weights kept in cache)");
+  await refreshStatus();
+  showToast(
+    res.deleted_weights
+      ? (isRu() ? `Узел остановлен, кэш очищен (${res.freed_human})` : `Node stopped and weights deleted (${res.freed_human})`)
+      : (isRu() ? "Узел остановлен (веса сохранены)" : "Node stopped (weights kept)")
+  );
+}
+
+document.getElementById("btn-resume-node").addEventListener("click", async () => {
+  const seedUrls = (lastStatus?.seeds || []).map((s) => s.url);
+  await fetch("/api/node/resume", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seed_urls: seedUrls }),
+  });
+  await refreshStatus();
+  showToast(isRu() ? "Узел возвращён в сеть" : "Node rejoined swarm");
+});
+
+document.getElementById("btn-clear-cache").addEventListener("click", async () => {
+  const resp = await fetch("/api/cache/clear", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  const res = await resp.json();
+  await refreshCacheStats();
+  showToast(isRu() ? `Кэш очищен (${res.freed_human})` : `Cache cleared (${res.freed_human})`);
+});
+
+document.getElementById("btn-leave-node").addEventListener("click", async () => {
+  if (appSettings.askDeleteWeights === false) {
+    await stopLocalNode(false);
+    return;
   }
-}
+  await refreshCacheStats();
+  const chk = document.getElementById("chk-delete-weights-on-leave");
+  if (chk) chk.checked = false;
+  openModal("modal-leave-node");
+});
 
-const btnClearCache = document.getElementById("btn-clear-cache");
-if (btnClearCache) {
-  btnClearCache.addEventListener("click", async () => {
-    const resp = await fetch("/api/cache/clear", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    const res = await resp.json();
-    await refreshCacheStats();
-    showToast(
-      appSettings.lang === "ru"
-        ? `Кэш очищен (освобождено ${res.freed_human})`
-        : `Cache cleared (freed ${res.freed_human})`
-    );
-  });
-}
+document.getElementById("btn-confirm-leave-node").addEventListener("click", async () => {
+  const del = !!document.getElementById("chk-delete-weights-on-leave")?.checked;
+  closeModal("modal-leave-node");
+  await stopLocalNode(del);
+});
 
-const btnLeaveNode = document.getElementById("btn-leave-node");
-if (btnLeaveNode) {
-  btnLeaveNode.addEventListener("click", async () => {
-    if (appSettings.askDeleteWeights === false) {
-      await stopLocalNode(false);
-      return;
-    }
-    await refreshCacheStats();
-    const chk = document.getElementById("chk-delete-weights-on-leave");
-    if (chk) chk.checked = false;
-    openModal("modal-leave-node");
-  });
-}
+// ============================================================
+// SETTINGS MODAL & PERMISSIONS POPOVER
+// ============================================================
 
-const btnConfirmLeave = document.getElementById("btn-confirm-leave-node");
-if (btnConfirmLeave) {
-  btnConfirmLeave.addEventListener("click", async () => {
-    const chk = document.getElementById("chk-delete-weights-on-leave");
-    const del = !!(chk && chk.checked);
-    closeModal("modal-leave-node");
-    await stopLocalNode(del);
-  });
-}
-
-// Settings Modal events
 document.getElementById("btn-open-settings").addEventListener("click", () => {
   populateSettingsModal();
   refreshCacheStats();
@@ -1681,13 +2425,13 @@ document.querySelectorAll(".settings-nav-btn").forEach((btn) => {
 });
 
 document.getElementById("set-vram").addEventListener("input", (e) => {
-  document.getElementById("set-vram-val").textContent = `${e.target.value} ГБ`;
+  document.getElementById("set-vram-val").textContent = `${e.target.value} ${t("gb_unit")}`;
 });
 
 document.getElementById("btn-probe-p2p").addEventListener("click", async () => {
   const statusEl = document.getElementById("p2p-probe-status");
   const detailEl = document.getElementById("p2p-probe-detail");
-  statusEl.textContent = "Запрашиваю Google STUN (stun.l.google.com:19302) и BitTorrent DHT...";
+  statusEl.textContent = isRu() ? "Проверяю Google STUN и BitTorrent DHT..." : "Probing Google STUN and BitTorrent DHT...";
   detailEl.classList.add("hidden");
   try {
     const resp = await fetch("/api/p2p/probe", {
@@ -1696,65 +2440,57 @@ document.getElementById("btn-probe-p2p").addEventListener("click", async () => {
       body: JSON.stringify({ timeout_sec: 2.5 }),
     });
     const res = await resp.json();
-    const stunTxt = res.stun && res.stun.ok
-      ? `STUN OK (${res.stun.stun_server}, ${res.stun.rtt_ms} мс) → ${res.stun.public_ip}:${res.stun.public_port}`
-      : `STUN: ${res.stun ? res.stun.error : "нет ответа"}`;
+    const stunTxt = res.stun?.ok
+      ? `STUN OK (${res.stun.stun_server}, ${res.stun.rtt_ms} ${t("ms_unit")}) → ${res.stun.public_ip}:${res.stun.public_port}`
+      : `STUN: ${res.stun ? res.stun.error : "no response"}`;
     const dhtTxt = res.dht
-      ? `DHT infohash=${res.dht.infohash_hex.slice(0, 12)}... • узлов=${res.dht.contacted_nodes} • пиров=${(res.dht.peers || []).length}`
+      ? `DHT infohash=${res.dht.infohash_hex.slice(0, 12)}… · nodes=${res.dht.contacted_nodes} · peers=${(res.dht.peers || []).length}`
       : "";
-    statusEl.textContent = res.stun && res.stun.ok ? "Внешний адрес определён через Google STUN." : "Не удалось достучаться до STUN/DHT.";
+    statusEl.textContent = res.stun?.ok
+      ? (isRu() ? "Внешний адрес определён через Google STUN." : "Public endpoint discovered via Google STUN.")
+      : (isRu() ? "Не удалось достучаться до STUN/DHT." : "Could not reach STUN/DHT.");
     detailEl.textContent = `${stunTxt} | ${dhtTxt}`;
     detailEl.classList.remove("hidden");
   } catch (err) {
-    statusEl.textContent = `Ошибка проверки: ${err.message}`;
+    statusEl.textContent = err.message;
   }
 });
 
 document.getElementById("btn-copy-api-url").addEventListener("click", async () => {
   const url = `${window.location.origin}/v1`;
-  try {
-    await navigator.clipboard.writeText(url);
-    showToast(`Base URL скопирован: ${url}`);
-  } catch (_) {
-    showToast(url);
-  }
+  try { await navigator.clipboard.writeText(url); } catch (_) {}
+  showToast(`${t("copied")}: ${url}`);
 });
 
 document.getElementById("btn-lang-quick").addEventListener("click", () => {
   appSettings.lang = appSettings.lang === "ru" ? "en" : "ru";
   saveSettings();
   applyLanguage();
-  if (lastStatus) renderLobby(lastStatus);
   showToast(appSettings.lang === "ru" ? "Язык: Русский" : "Language: English");
 });
 
 document.getElementById("btn-save-settings").addEventListener("click", () => {
   appSettings = {
+    ...appSettings,
     lang: document.getElementById("set-lang").value || "en",
     nickname: document.getElementById("set-nickname").value.trim() || "@you",
-    tray: document.getElementById("set-tray").checked,
-    autostart: document.getElementById("set-autostart").checked,
     device: document.getElementById("set-device").value,
     vramGb: parseInt(document.getElementById("set-vram").value, 10) || 4,
-    schedule: document.getElementById("set-schedule").value,
     autoSlice: document.getElementById("set-auto-slice").checked,
     rotateChain: document.getElementById("set-rotate-chain").checked,
     defaultTee: document.getElementById("set-default-tee").checked,
-    verifiedOnly: document.getElementById("set-verified-only").checked,
     dtype: document.getElementById("set-dtype").value,
-    failoverMs: parseInt(document.getElementById("set-failover-ms").value, 10) || 1000,
     temp: parseFloat(document.getElementById("set-temp").value) || 0.7,
     rep: parseFloat(document.getElementById("set-rep").value) || 1.15,
+    maxTokens: parseInt(document.getElementById("set-max-tokens").value, 10) || 256,
     dht: document.getElementById("set-dht").checked,
-    askDeleteWeights: document.getElementById("set-ask-delete-weights")
-      ? document.getElementById("set-ask-delete-weights").checked
-      : true,
+    askDeleteWeights: !!document.getElementById("set-ask-delete-weights")?.checked,
   };
   saveSettings();
   applySettingsToUI();
   applyLanguage();
   closeModal("modal-settings");
-  showToast(appSettings.lang === "ru" ? "Настройки сохранены" : "Settings saved");
+  showToast(isRu() ? "Настройки сохранены" : "Settings saved");
 });
 
 document.getElementById("btn-reset-settings").addEventListener("click", () => {
@@ -1763,40 +2499,37 @@ document.getElementById("btn-reset-settings").addEventListener("click", () => {
   populateSettingsModal();
   applySettingsToUI();
   applyLanguage();
-  showToast(appSettings.lang === "ru" ? "Настройки сброшены" : "Settings reset to defaults");
+  showToast(isRu() ? "Настройки сброшены" : "Settings reset to defaults");
 });
 
-// Local AI Permissions selector (Request Review / Default / Auto / Turbo)
 const PERM_MODES = [
-  { id: "review", label: "Request Review", desc: "Every command requires approval.", icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' },
-  { id: "default", label: "Default", desc: "Ask before sensitive operations.", icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>' },
-  { id: "auto", label: "Auto", badge: "Default", desc: "Automatically decide if commands run.", icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>' },
-  { id: "turbo", label: "Turbo", desc: "Run all commands without restrictions.", icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>' },
+  { id: "review", labelEn: "Review", labelRu: "Проверка", descEn: "Ask before saving workspace edits.", descRu: "Запрашивать подтверждение на правки.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' },
+  { id: "auto", labelEn: "Auto", labelRu: "Авто", badge: "Default", descEn: "Read workspace files & assist automatically.", descRu: "Чтение файлов проекта и помощь в коде.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>' },
+  { id: "readonly", labelEn: "Read-only", labelRu: "Только чтение", descEn: "Chat without modifying workspace files.", descRu: "Только чат без изменения файлов.", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>' },
 ];
 
 function renderPermissions() {
   const curId = appSettings.permissionMode || "auto";
-  const cur = PERM_MODES.find((m) => m.id === curId) || PERM_MODES[2];
+  const cur = PERM_MODES.find((m) => m.id === curId) || PERM_MODES[1];
   const iconEl = document.getElementById("perm-trigger-icon");
   const labelEl = document.getElementById("perm-trigger-label");
   const listEl = document.getElementById("perm-options-list");
   if (iconEl) iconEl.innerHTML = cur.icon;
-  if (labelEl) labelEl.textContent = cur.label;
+  if (labelEl) labelEl.textContent = isRu() ? cur.labelRu : cur.labelEn;
   if (!listEl) return;
 
   listEl.innerHTML = PERM_MODES.map((m) => {
     const active = m.id === cur.id;
+    const lbl = isRu() ? m.labelRu : m.labelEn;
+    const desc = isRu() ? m.descRu : m.descEn;
     return `
       <button type="button" class="perm-option ${active ? "active" : ""}" data-perm-id="${m.id}">
         <span style="color:${active ? "var(--text)" : "var(--muted)"};display:inline-flex;">${m.icon}</span>
         <div class="perm-opt-body">
-          <div class="perm-opt-head">
-            <span>${m.label}</span>
-            ${m.badge ? `<span class="perm-opt-badge">${m.badge}</span>` : ""}
-          </div>
-          <div class="perm-opt-desc">${m.desc}</div>
+          <div class="perm-opt-head"><span>${escapeHtml(lbl)}</span></div>
+          <div class="perm-opt-desc">${escapeHtml(desc)}</div>
         </div>
-        ${active ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ""}
+        ${active ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>' : ""}
       </button>`;
   }).join("");
 
@@ -1805,9 +2538,7 @@ function renderPermissions() {
       appSettings.permissionMode = btn.dataset.permId;
       saveSettings();
       renderPermissions();
-      const pop = document.getElementById("perm-popover");
-      if (pop) pop.classList.add("hidden");
-      showToast(`Local Permissions: ${PERM_MODES.find((x) => x.id === appSettings.permissionMode).label}`);
+      document.getElementById("perm-popover")?.classList.add("hidden");
     });
   });
 }
@@ -1826,11 +2557,14 @@ if (btnPermSel && permPop) {
   });
 }
 
+// ============================================================
+// BOOT
+// ============================================================
+
 applySettingsToUI();
 applyLanguage();
-renderPermissions();
 renderProjectsAndThreads();
-renderSkills();
-renderPlugins();
+loadActiveThreadToChat();
+refreshInstalledSkills();
 refreshStatus();
 setInterval(refreshStatus, 2500);

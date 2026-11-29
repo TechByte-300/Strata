@@ -38,8 +38,31 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ github.ref_name }}" -replace '^v', ''
-          if (-not $ver -or $ver -eq 'main') { $ver = "0.1.3" }
+          if (-not $ver -or $ver -eq 'main') { $ver = "1.0.0" }
           .\installer\build_exe.ps1 -Version $ver
+
+      - name: Authenticode Sign Installer (when WINDOWS_CERT_PFX_B64 secret is set)
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          CERT_PWD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          if (-not $env:CERT_B64) {
+            Write-Host "Skipping Authenticode signing (WINDOWS_CERT_PFX_B64 secret not configured)."
+            exit 0
+          }
+          $exe = Get-ChildItem -Path dist -Filter "StrataSetup-*.exe" | Select-Object -First 1
+          $pfxPath = Join-Path $env:RUNNER_TEMP "strata_codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERT_B64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool.FullName sign /f $pfxPath /p $env:CERT_PWD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $signtool.FullName verify /pa /v $exe.FullName
+          Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          # Recompute SHA256SUMS.txt after Authenticode signature
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($exe.Name)" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII
 
       - name: Sign installer & checksums with Sigstore (keyless OIDC)
         shell: pwsh

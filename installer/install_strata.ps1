@@ -10,7 +10,8 @@
 param(
     [string]$InstallDir = "$env:LOCALAPPDATA\Strata",
     [string]$SourceDir = (Split-Path -Parent $PSScriptRoot),
-    [string]$Mode = "demo",
+    [string]$Mode = "real",
+    [string]$Model = "Qwen/Qwen2.5-0.5B-Instruct",
     [switch]$NoDesktopShortcut,
     [switch]$SkipLaunch
 )
@@ -136,14 +137,13 @@ if ($baseHome -and (Test-Path (Join-Path $baseHome "pythonw.exe"))) {
 $oldVbs = Join-Path $InstallDir "Strata.vbs"
 if (Test-Path $oldVbs) { Remove-Item $oldVbs -Force -ErrorAction SilentlyContinue }
 
+$launchArgs = "run_swarm.py --mode $Mode --hf-model $Model --dtype float16 --desktop"
 $launcherCmd = Join-Path $InstallDir "launch_strata.cmd"
 @"
 @echo off
 cd /d "%~dp0"
-start "" "$strataExe" run_swarm.py --mode $Mode --dtype int8 --desktop
+start "" "$strataExe" $launchArgs
 "@ | Set-Content -Path $launcherCmd -Encoding ASCII
-
-$launchArgs = "run_swarm.py --mode $Mode --dtype int8 --desktop"
 $iconPath = Join-Path $InstallDir "swarm_lm\ui\static\strata-icon.ico"
 $wsh = New-Object -ComObject WScript.Shell
 
