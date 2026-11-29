@@ -46,6 +46,7 @@ from swarm_lm.skills_hub import (
     toggle_installed_skill,
     update_installed_skill,
 )
+from swarm_lm.workflow_engine import execute_workflow_stream
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_HF_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
@@ -202,6 +203,12 @@ class NodeResumeRequest(BaseModel):
 class ModelLoadRequest(BaseModel):
     model_name: str
     dtype: str | None = None
+
+
+class WorkflowRunRequest(BaseModel):
+    nodes: list[dict[str, Any]]
+    edges: list[dict[str, Any]]
+    workspace_root: str | None = None
 
 
 class SkillInspectRequest(BaseModel):
@@ -589,7 +596,7 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.1"
+        data["version"] = "1.0.2"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
@@ -643,17 +650,130 @@ def create_ui_app(
             )
         return {"models": items, "loading": dict(model_status)}
 
+    @app.get("/api/models/search")
+    async def api_models_search(q: str = Query(default="")) -> dict[str, Any]:
+        """Search local catalog + HuggingFace Hub for safe safetensors causal LLMs (never crashes on errors)."""
+        query = q.strip()
+        q_low = query.lower()
+        stats = get_cache_stats(cache_dir=cache_dir)
+        cached_by_name = {m["name"].lower(): m for m in stats.get("models", [])}
+
+        # Filter curated catalog first
+        local_matches = [
+            {
+                **entry,
+                "cached": bool(cached_by_name.get(entry["repo"].lower(), {}).get("bytes", 0) > 1024 * 1024),
+                "cached_human": cached_by_name.get(entry["repo"].lower(), {}).get("human"),
+                "downloads": None,
+                "likes": None,
+            }
+            for entry in ON_DEMAND_MODEL_CATALOG
+            if not q_low
+            or q_low in entry["repo"].lower()
+            or q_low in entry["title"].lower()
+            or q_low in entry["desc_en"].lower()
+            or q_low in entry["desc_ru"].lower()
+            or any(q_low in tg.lower() for tg in entry["tags"])
+        ]
+
+        hf_matches: list[dict[str, Any]] = []
+        hf_error: str | None = None
+        if query:
+            own_client = github_http_client_override is None
+            client = github_http_client_override or httpx.AsyncClient(timeout=10.0, follow_redirects=True)
+            try:
+                resp = await client.get(
+                    "https://huggingface.co/api/models",
+                    params={
+                        "search": query,
+                        "filter": "safetensors",
+                        "pipeline_tag": "text-generation",
+                        "sort": "downloads",
+                        "direction": "-1",
+                        "limit": 16,
+                    },
+                    headers={"User-Agent": "Strata-Desktop/1.0"},
+                )
+                if resp.status_code == 200:
+                    seen = {m["repo"].lower() for m in local_matches}
+                    for item in resp.json():
+                        repo_id = str(item.get("id") or item.get("modelId") or "").strip()
+                        if not repo_id or repo_id.lower() in seen:
+                            continue
+                        if item.get("private"):
+                            continue
+                        seen.add(repo_id.lower())
+                        c = cached_by_name.get(repo_id.lower())
+                        tags = [t for t in (item.get("tags") or []) if t in ("safetensors", "conversational", "qwen2", "llama", "mistral", "gemma", "deepseek", "code")][:4]
+                        hf_matches.append(
+                            {
+                                "repo": repo_id,
+                                "title": repo_id.split("/")[-1],
+                                "params": "HF Hub",
+                                "size_hint": "safetensors",
+                                "layers": 0,
+                                "tags": tags or ["safetensors"],
+                                "desc_en": f"HuggingFace model · {int(item.get('downloads') or 0):,} downloads",
+                                "desc_ru": f"Модель HuggingFace · {int(item.get('downloads') or 0):,} скачиваний",
+                                "downloads": int(item.get("downloads") or 0),
+                                "likes": int(item.get("likes") or 0),
+                                "gated": bool(item.get("gated")),
+                                "cached": bool(c and c.get("bytes", 0) > 1024 * 1024),
+                                "cached_human": c["human"] if c else None,
+                            }
+                        )
+                else:
+                    hf_error = f"HuggingFace Hub returned HTTP {resp.status_code}"
+            except Exception as exc:
+                hf_error = f"HuggingFace search unavailable: {exc}"
+            finally:
+                if own_client:
+                    await client.aclose()
+
+        return {
+            "query": query,
+            "curated": local_matches,
+            "huggingface": hf_matches,
+            "error": hf_error,
+        }
+
     @app.post("/api/models/load")
     async def api_models_load(req: ModelLoadRequest) -> dict[str, Any]:
         if on_load_model is None:
             raise HTTPException(status_code=400, detail="On-demand model loading requires local InProcessCluster")
+        clean_repo = req.model_name.strip()
+        if "/" not in clean_repo:
+            raise HTTPException(
+                status_code=422,
+                detail="Enter a full HuggingFace repo ID like 'Qwen/Qwen2.5-0.5B-Instruct' or use the search box.",
+            )
         try:
-            st = await on_load_model(req.model_name, req.dtype)
+            st = await on_load_model(clean_repo, req.dtype)
             return {"status": "started", "loading": st}
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/workflows/run")
+    async def api_workflows_run(req: WorkflowRunRequest) -> StreamingResponse:
+        sc = client_holder["client"]
+
+        async def _stream():
+            try:
+                async for ev in execute_workflow_stream(
+                    nodes=req.nodes,
+                    edges=req.edges,
+                    swarm_client=sc,
+                    workspace_root=req.workspace_root,
+                    skills_dir=skills_dir,
+                    cache_dir=cache_dir,
+                ):
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'event': 'workflow_error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(_stream(), media_type="text/event-stream")
 
     @app.post("/api/lobby/announce")
     async def api_lobby_announce(req: LobbyAnnounceUIRequest) -> dict[str, Any]:

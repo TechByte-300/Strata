@@ -7,6 +7,9 @@
   <link rel="icon" type="image/svg+xml" href="/static/strata-icon.svg" />
   <link rel="icon" type="image/x-icon" href="/static/strata-icon.ico" />
   <link rel="apple-touch-icon" href="/static/strata-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -76,6 +79,14 @@
             <div id="chat-threads-list" class="sub-threads-list"></div>
           </div>
 
+          <button class="side-item" data-tab="workflows">
+            <span class="side-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="6" height="6" rx="1.5"/><rect x="16" y="4" width="6" height="6" rx="1.5"/><rect x="9" y="14" width="6" height="6" rx="1.5"/><path d="M8 7h8"/><path d="M5 10v3a2 2 0 0 0 2 2h2"/><path d="M19 10v3a2 2 0 0 1-2 2h-2"/></svg>
+              <span data-i18n="nav_workflows">Workflows</span>
+            </span>
+            <span class="nav-meta">Graph</span>
+          </button>
+
           <div class="side-section-label" style="margin-top:14px;" data-i18n="sec_extensions">Extensions</div>
           <button class="side-item" data-tab="skills">
             <span class="side-item-left">
@@ -121,18 +132,24 @@
 
       <!-- MAIN WORKSPACE -->
       <main class="workspace">
-        <!-- Model loading banner (real mode first-run shard sync) -->
+        <!-- Model loading banner (dismissible on error) -->
         <div id="loading-banner" class="loading-banner hidden">
           <div class="loading-banner-top">
             <span id="loading-banner-text">Loading model shards...</span>
-            <span id="loading-banner-pct" class="mono">0%</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span id="loading-banner-pct" class="mono">0%</span>
+              <button type="button" id="btn-dismiss-loading" class="banner-dismiss-btn hidden" title="Hide error">×</button>
+            </div>
           </div>
           <div class="loading-bar-track"><div id="loading-bar-fill" class="loading-bar-fill" style="width:0%"></div></div>
         </div>
 
         <div id="offline-banner" class="offline-banner hidden">
           <span id="offline-banner-text">Unable to reach selected network.</span>
-          <button id="btn-retry-status" class="btn secondary xs" data-i18n="retry">Retry</button>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button id="btn-retry-status" class="btn secondary xs" data-i18n="retry">Retry</button>
+            <button type="button" id="btn-dismiss-offline" class="banner-dismiss-btn" title="Hide error">×</button>
+          </div>
         </div>
 
         <!-- TAB 1: MODELS (Swarm Torrent Lobby) -->
@@ -170,19 +187,26 @@
 
             <div id="lobby-list" class="card-stack"></div>
 
-            <!-- On-Demand Model Catalog (Zero automatic downloads on startup!) -->
+            <!-- On-Demand Model Search & Catalog (Zero automatic downloads on startup!) -->
             <div class="catalog-section">
               <div class="catalog-head">
                 <div>
-                  <h3 data-i18n="catalog_title">Download &amp; Load a Model on Demand</h3>
-                  <p class="subtitle" data-i18n="catalog_sub">Nothing downloads automatically at startup. Pick a model below or enter any HuggingFace safetensors repo.</p>
+                  <h3 data-i18n="catalog_title">Find &amp; Load a Model on Demand</h3>
+                  <p class="subtitle" data-i18n="catalog_sub">Nothing downloads automatically at startup. Search HuggingFace safetensors models or pick one below.</p>
                 </div>
-                <form id="form-quick-load-model" class="quick-load-form">
-                  <input type="text" id="inp-quick-model-repo" placeholder="Qwen/Qwen2.5-0.5B-Instruct" required />
-                  <button type="submit" class="btn primary xs" data-i18n="load_btn">Download &amp; Start</button>
+                <form id="form-model-search" class="quick-load-form">
+                  <input type="text" id="inp-model-search" placeholder="Search models (qwen, llama, mistral) or paste owner/repo..." />
+                  <button type="submit" class="btn primary xs" data-i18n="search">Search</button>
+                  <button type="button" id="btn-model-search-clear" class="btn ghost xs hidden" title="Clear search">×</button>
                 </form>
               </div>
+              <div id="model-search-error" class="inline-error-box hidden">
+                <span id="model-search-error-text"></span>
+                <button type="button" id="btn-dismiss-model-err" class="banner-dismiss-btn" title="Hide">×</button>
+              </div>
               <div id="model-catalog-grid" class="skills-grid"></div>
+              <div id="model-hf-heading" class="library-section-title hidden" style="margin-top:18px;" data-i18n="hf_results_heading">HuggingFace Hub Results</div>
+              <div id="model-hf-grid" class="skills-grid"></div>
             </div>
           </div>
         </section>
@@ -321,6 +345,47 @@
                 <textarea id="ws-editor-textarea" class="ws-editor-textarea mono" spellcheck="false"></textarea>
               </div>
             </aside>
+          </div>
+        </section>
+
+        <!-- TAB 2.5: COMFYUI-STYLE WORKFLOWS CANVAS -->
+        <section id="tab-workflows" class="panel wf-panel">
+          <div class="wf-topbar">
+            <div class="wf-topbar-left">
+              <strong data-i18n="wf_title">Workflow Graph</strong>
+              <select id="wf-template-select" class="model-select" title="Load workflow template">
+                <option value="llm_basic">Template: LLM Basic</option>
+                <option value="code_chain">Template: Multi-Step Code Chain</option>
+                <option value="comfy_image">Template: ComfyUI Image Pipeline</option>
+              </select>
+              <div style="position:relative;">
+                <button type="button" id="btn-wf-add-node" class="btn secondary xs">+ <span data-i18n="wf_add_node">Add Node</span></button>
+                <div id="wf-add-menu" class="wf-add-menu hidden"></div>
+              </div>
+              <div class="wf-zoom-group">
+                <button type="button" id="btn-wf-zoom-out" class="btn ghost xs" title="Zoom out">−</button>
+                <span id="wf-zoom-label" class="mono">100%</span>
+                <button type="button" id="btn-wf-zoom-in" class="btn ghost xs" title="Zoom in">+</button>
+                <button type="button" id="btn-wf-fit" class="btn ghost xs" data-i18n="wf_fit">Reset</button>
+              </div>
+            </div>
+            <div class="wf-topbar-right">
+              <button type="button" id="btn-wf-import" class="btn ghost xs" data-i18n="wf_import">Import JSON</button>
+              <button type="button" id="btn-wf-export" class="btn ghost xs" data-i18n="wf_export">Export JSON</button>
+              <input type="file" id="wf-import-file" accept=".json,application/json" class="hidden" />
+              <button type="button" id="btn-wf-run" class="btn primary xs">▶ <span data-i18n="wf_run">Run Queue</span></button>
+            </div>
+          </div>
+          <div id="wf-error-banner" class="offline-banner hidden">
+            <span id="wf-error-text"></span>
+            <button type="button" id="btn-dismiss-wf-err" class="banner-dismiss-btn" title="Hide error">×</button>
+          </div>
+          <div id="wf-viewport" class="wf-viewport">
+            <div id="wf-stage" class="wf-stage">
+              <svg id="wf-edges-svg" class="wf-edges-svg"></svg>
+              <div id="wf-nodes-layer" class="wf-nodes-layer"></div>
+            </div>
+            <div class="wf-hint-pill muted" data-i18n="wf_hint">Drag nodes · Drag port-to-port to connect · Click cable to disconnect · Drag canvas to pan</div>
           </div>
         </section>
 
@@ -850,8 +915,28 @@
     </div>
   </div>
 
+  <!-- MODAL: Reusable Confirmation Dialog (e.g. close network tab) -->
+  <div id="modal-confirm" class="modal-backdrop blur-backdrop hidden">
+    <div class="modal" style="max-width:410px;">
+      <div class="modal-header">
+        <h3 id="confirm-modal-title">Confirm action</h3>
+        <button class="close-btn-lg" data-close-modal="modal-confirm" title="Close">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-modal-msg" class="subtitle" style="font-size:13px;color:var(--text-soft);margin:0;"></p>
+        <div class="modal-footer">
+          <button type="button" class="btn secondary" data-close-modal="modal-confirm" data-i18n="cancel">Cancel</button>
+          <button type="button" id="btn-confirm-ok" class="btn danger">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="ctx-menu" class="ctx-menu hidden"></div>
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>
+  <script src="/static/workflow.js"></script>
 </body>
 </html>

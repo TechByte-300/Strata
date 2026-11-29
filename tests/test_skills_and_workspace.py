@@ -222,3 +222,92 @@ async def test_real_mode_starts_idle_with_zero_auto_downloads(tmp_path: Path):
         assert load_resp.status_code == 200
         assert loaded_requests == [("Qwen/Qwen2.5-0.5B-Instruct", "float16")]
 
+
+@pytest.mark.asyncio
+async def test_model_search_and_comfyui_workflow_execution(tmp_path: Path):
+    """Test HuggingFace model search (no errors) and ComfyUI-style DAG workflow execution."""
+    _tracker, _runtimes, _swarm_client, http_client = await build_test_swarm()
+
+    def hf_mock_handler(request: httpx.Request) -> httpx.Response:
+        if "huggingface.co/api/models" in str(request.url):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "mistralai/Mistral-7B-Instruct-v0.3",
+                        "downloads": 950000,
+                        "likes": 4200,
+                        "tags": ["safetensors", "mistral"],
+                        "private": False,
+                        "gated": False,
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    hf_client = httpx.AsyncClient(transport=httpx.MockTransport(hf_mock_handler))
+    ws_dir = tmp_path / "proj"
+    ws_dir.mkdir()
+    (ws_dir / "notes.txt").write_text("Strata P2P workflow test", encoding="utf-8")
+
+    try:
+        ui_app = create_ui_app(
+            tracker_url="http://tracker.local:5000",
+            mode="demo",
+            edge_model_override=TinyEdgeModel(device="cpu", seed=42),
+            http_client_override=http_client,
+            cache_dir=tmp_path / "cache",
+            github_http_client_override=hf_client,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ui_app), base_url="http://ui.local"
+        ) as ui_client:
+            # 1. Search models returns both curated & mocked HF Hub without error
+            sr = (await ui_client.get("/api/models/search", params={"q": "mistral"})).json()
+            assert sr["error"] is None
+            assert any(m["repo"] == "mistralai/Mistral-7B-Instruct-v0.3" for m in sr["huggingface"])
+
+            # 2. Run a real 4-node DAG: workspace_file + prompt -> text_combine -> llm_sampler -> output_preview
+            wf_resp = await ui_client.post(
+                "/api/workflows/run",
+                json={
+                    "workspace_root": str(ws_dir),
+                    "nodes": [
+                        {"id": "n1", "type": "workspace_file", "data": {"rel_path": "notes.txt"}},
+                        {"id": "n2", "type": "prompt", "data": {"text": "Summarize:"}},
+                        {"id": "n3", "type": "text_combine", "data": {"template": "{{b}} {{a}}"}},
+                        {"id": "n4", "type": "llm_sampler", "data": {"max_tokens": 4, "temperature": 0.0}},
+                        {"id": "n5", "type": "output_preview", "data": {}},
+                    ],
+                    "edges": [
+                        {"id": "e1", "from_node": "n1", "from_port": "text", "to_node": "n3", "to_port": "a"},
+                        {"id": "e2", "from_node": "n2", "from_port": "text", "to_node": "n3", "to_port": "b"},
+                        {"id": "e3", "from_node": "n3", "from_port": "text", "to_node": "n4", "to_port": "prompt"},
+                        {"id": "e4", "from_node": "n4", "from_port": "text", "to_node": "n5", "to_port": "text"},
+                    ],
+                },
+            )
+            assert wf_resp.status_code == 200
+            assert '"event": "workflow_done"' in wf_resp.text
+            assert '"node_id": "n5"' in wf_resp.text
+
+            # 3. Cycle detection returns clean workflow_error event
+            cyc = await ui_client.post(
+                "/api/workflows/run",
+                json={
+                    "nodes": [
+                        {"id": "a", "type": "text_combine", "data": {}},
+                        {"id": "b", "type": "text_combine", "data": {}},
+                    ],
+                    "edges": [
+                        {"id": "e1", "from_node": "a", "from_port": "text", "to_node": "b", "to_port": "a"},
+                        {"id": "e2", "from_node": "b", "from_port": "text", "to_node": "a", "to_port": "a"},
+                    ],
+                },
+            )
+            assert '"event": "workflow_error"' in cyc.text
+    finally:
+        await hf_client.aclose()
+        await http_client.aclose()
+
+

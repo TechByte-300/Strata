@@ -40,6 +40,7 @@ const I18N = {
     sec_system: "P2P Node",
     nav_models: "Models",
     nav_chat: "Studio & Chat",
+    nav_workflows: "Workflows",
     nav_skills: "Skills Library",
     nav_plugins: "Integrations",
     nav_node: "My Node",
@@ -207,6 +208,14 @@ const I18N = {
     cached_badge: "Cached",
     chat_no_model_hint: "No model is loaded yet. Pick a model in Models to download or start it on demand.",
     pick_model_btn: "Choose model",
+    hf_results_heading: "HuggingFace Hub Results",
+    wf_title: "Workflow Graph",
+    wf_add_node: "Add Node",
+    wf_fit: "Reset",
+    wf_import: "Import JSON",
+    wf_export: "Export JSON",
+    wf_run: "Run Queue",
+    wf_hint: "Drag nodes · Drag port-to-port to connect · Click cable to disconnect · Drag canvas to pan",
   },
   ru: {
     invite: "Пригласить",
@@ -215,6 +224,7 @@ const I18N = {
     sec_system: "P2P-узел",
     nav_models: "Модели",
     nav_chat: "Студия и чат",
+    nav_workflows: "Граф моделей",
     nav_skills: "Библиотека скиллов",
     nav_plugins: "Интеграции",
     nav_node: "Мой узел",
@@ -382,6 +392,14 @@ const I18N = {
     cached_badge: "В кэше",
     chat_no_model_hint: "Модель ещё не загружена. Выберите нужную модель во вкладке «Модели», чтобы запустить её.",
     pick_model_btn: "Выбрать модель",
+    hf_results_heading: "Результаты поиска на HuggingFace",
+    wf_title: "Граф моделей",
+    wf_add_node: "Добавить ноду",
+    wf_fit: "Сброс",
+    wf_import: "Импорт JSON",
+    wf_export: "Экспорт JSON",
+    wf_run: "Запустить",
+    wf_hint: "Тащите ноды · Соединяйте порты проводами · Клик по проводу удаляет связь · Перетаскивайте фон для панорамирования",
   },
 };
 
@@ -459,6 +477,13 @@ function applyLanguage() {
 
   const importInp = document.getElementById("inp-github-url");
   if (importInp) importInp.placeholder = t("skills_import_ph");
+
+  const modelSearchInp = document.getElementById("inp-model-search");
+  if (modelSearchInp) {
+    modelSearchInp.placeholder = isRu()
+      ? "Поиск моделей (qwen, llama, mistral) или owner/repo..."
+      : "Search models (qwen, llama, mistral) or paste owner/repo...";
+  }
 
   document.querySelectorAll(".suggestion-btn").forEach((btn) => {
     const txt = lang === "ru" ? btn.dataset.suggestRu : btn.dataset.suggestEn;
@@ -629,21 +654,88 @@ function bindCodeCopyButtons(container) {
 }
 
 // ============================================================
-// MODEL LOGOS
+// REUSABLE CONFIRMATION MODAL (No native window.confirm!)
+// ============================================================
+
+let confirmCallback = null;
+function openConfirmDialog({ title, message, confirmLabel, onConfirm }) {
+  document.getElementById("confirm-modal-title").textContent = title;
+  document.getElementById("confirm-modal-msg").textContent = message;
+  const okBtn = document.getElementById("btn-confirm-ok");
+  okBtn.textContent = confirmLabel || (isRu() ? "Удалить" : "Confirm");
+  confirmCallback = onConfirm;
+  openModal("modal-confirm");
+}
+
+document.getElementById("btn-confirm-ok").addEventListener("click", async () => {
+  closeModal("modal-confirm");
+  const cb = confirmCallback;
+  confirmCallback = null;
+  if (cb) await cb();
+});
+
+// ============================================================
+// MODEL LOGOS (Crisp, Geometrically Accurate Brand SVGs)
 // ============================================================
 
 function getModelLogoHtml(modelName, size = 28) {
   const n = (modelName || "").toLowerCase();
+  const iconSz = Math.round(size * 0.68);
+  const wrap = (title, svgHtml) =>
+    `<span class="model-logo-badge" style="width:${size}px;height:${size}px;" title="${escapeHtml(title)}">${svgHtml}</span>`;
+
   if (n.includes("qwen")) {
-    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Qwen"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path d="M12.604 1.34c.393.69.784 1.382 1.174 2.075a.18.18 0 00.157.091h5.552c.174 0 .322.11.446.327l1.454 2.57c.19.337.24.478.024.837-.26.43-.513.864-.76 1.3l-.367.658c-.106.196-.223.28-.04.512l2.652 4.637c.172.301.111.494-.043.77-.437.785-.882 1.564-1.335 2.34-.159.272-.352.375-.68.37-.777-.016-1.552-.01-2.327.016a.099.099 0 00-.081.05 575.097 575.097 0 01-2.705 4.74c-.169.293-.38.363-.725.364-.997.003-2.002.004-3.017.002a.537.537 0 01-.465-.271l-1.335-2.323a.09.09 0 00-.083-.049H4.982c-.285.03-.553-.001-.805-.092l-1.603-2.77a.543.543 0 01-.002-.54l1.207-2.12a.198.198 0 000-.197 550.951 550.951 0 01-1.875-3.272l-.79-1.395c-.16-.31-.173-.496.95-.965.465-.813.927-1.625 1.387-2.436.132-.234.304-.334.584-.335a338.3 338.3 0 012.589-.001.124.124 0 00.107-.063l2.806-4.895a.488.488 0 01.422-.246c.524-.001 1.053 0 1.583-.006L11.704 1c.341-.003.724.032.9.34z" fill="#615CED"/></svg></span>`;
+    return wrap(
+      "Qwen",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.604 1.34c.393.69.784 1.382 1.174 2.075a.18.18 0 00.157.091h5.552c.174 0 .322.11.446.327l1.454 2.57c.19.337.24.478.024.837-.26.43-.513.864-.76 1.3l-.367.658c-.106.196-.223.28-.04.512l2.652 4.637c.172.301.111.494-.043.77-.437.785-.882 1.564-1.335 2.34-.159.272-.352.375-.68.37-.777-.016-1.552-.01-2.327.016a.099.099 0 00-.081.05l-2.705 4.74c-.169.293-.38.363-.725.364-.997.003-2.002.004-3.017.002a.537.537 0 01-.465-.271l-1.335-2.323a.09.09 0 00-.083-.049H4.982c-.285.03-.553-.001-.805-.092l-1.603-2.77a.543.543 0 01-.002-.54l1.207-2.12a.198.198 0 000-.197L1.904 11.44l-.79-1.395c-.16-.31-.173-.496.095-.965.465-.813.927-1.625 1.387-2.436.132-.234.304-.334.584-.335h2.589a.124.124 0 00.107-.063l2.806-4.895a.488.488 0 01.422-.246c.524-.001 1.053 0 1.583-.006L11.704 1c.341-.003.724.032.9.34zm-3.432.403a.06.06 0 00-.052.03L6.254 6.788a.157.157 0 01-.135.078H3.253c-.056 0-.07.025-.041.074l5.81 10.156c.025.042.013.062-.034.063l-2.795.015a.218.218 0 00-.2.116l-1.32 2.31c-.044.078-.021.118.068.118l5.716.008c.046 0 .08.02.104.061l1.403 2.454c.046.081.092.082.139 0l5.006-8.76.783-1.382a.055.055 0 01.096 0l1.424 2.53a.122.122 0 00.107.062l2.763-.02a.04.04 0 00.035-.02.041.041 0 000-.04l-2.9-5.086a.108.108 0 010-.113l.293-.507 1.12-1.977c.024-.041.012-.062-.035-.062H9.2c-.059 0-.073-.026-.043-.077l1.434-2.505a.107.107 0 000-.114L9.225 1.774a.06.06 0 00-.053-.031zm6.29 8.02c.046 0 .058.02.034.06l-.832 1.465-2.613 4.585a.056.056 0 01-.05.029.058.058 0 01-.05-.029L8.498 9.841c-.02-.034-.01-.052.028-.054l.216-.012 6.722-.012z" fill="#7C74FF"/></svg>`
+    );
   }
   if (n.includes("deepseek")) {
-    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="DeepSeek"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#4D6BFE" opacity="0.18"/><path d="M12 6a6 6 0 1 0 6 6" stroke="#4D6BFE" stroke-width="2.2" stroke-linecap="round"/></svg></span>`;
+    return wrap(
+      "DeepSeek",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M22.34 5.93c-.45-.3-.82-.12-1.17.16-.45.35-.88.72-1.43.89-.86.26-1.64-.04-2.34-.54-.55-.39-1.08-.8-1.71-1.05-1.05-.42-2.12-.36-3.15.08-.44.19-.85.44-1.26.67-.31.18-.62.3-.99.21-.39-.1-.76-.27-1.15-.35-1.19-.24-2.18.23-2.97 1.07-.32.34-.59.73-.89 1.09-.24.28-.53.47-.91.47-.42 0-.77-.19-1.08-.44-.41-.32-.81-.66-1.25-.95-.38-.25-.78-.24-1.03.11-.24.33-.19.72-.06 1.08.28.76.62 1.49.94 2.23.22.52.27 1.04.06 1.57-.32.8-.49 1.63-.44 2.51.12 2.25 1.38 3.93 3.45 4.86 1.56.7 3.22.86 4.91.7 2.59-.24 4.84-1.25 6.76-3.02 1.67-1.54 2.81-3.42 3.35-5.64.26-1.07.37-2.16.21-3.26-.08-.54-.21-1.06-.86-1.39zM16.1 11.4c-.52 0-.94-.42-.94-.94 0-.52.42-.94.94-.94.52 0 .94.42.94.94 0 .52-.42.94-.94.94z" fill="#5A78FF"/></svg>`
+    );
   }
-  if (n.includes("llama")) {
-    return `<span style="width:${size}px;height:${size}px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" title="Meta Llama"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#0081FB" opacity="0.18"/><path d="M7 15c1.5-5 3-7 5-3 2-4 3.5-2 5 3" stroke="#0081FB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+  if (n.includes("llama") || n.includes("meta")) {
+    return wrap(
+      "Meta Llama",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M6.897 4h-.024l-.031 2.615h.022c1.715 0 3.046 1.357 5.94 6.246l.175.297.012.02 1.62-2.438-.012-.019a48.763 48.763 0 00-1.098-1.716 28.01 28.01 0 00-1.175-1.629C10.413 4.932 8.812 4 6.896 4z" fill="#2196FF"/><path d="M6.873 4C4.95 4.01 3.247 5.258 2.02 7.17l-.01.017 2.254 1.231.011-.017c.718-1.083 1.61-1.774 2.568-1.785h.021L6.896 4h-.023z" fill="#2196FF"/><path d="M2.019 7.17l-.011.017C1.2 8.447.598 9.995.274 11.664l-.005.022 2.534.6.004-.022c.27-1.467.786-2.828 1.456-3.845l.011-.017L2.02 7.17z" fill="#2196FF"/><path d="M2.807 12.264l-2.533-.6-.005.022c-.177.918-.267 1.851-.269 2.786v.023l2.598.233v-.023a12.591 12.591 0 01.21-2.44z" fill="#2196FF"/><path d="M3.27 16.89c-.284-.31-.484-.756-.589-1.328l-.004-.021-2.535.585.004.021c.192 1.01.568 1.85 1.106 2.487l.014.017 2.018-1.745z" fill="#2196FF"/><path d="M10.78 9.654c-1.528 2.35-2.454 3.825-2.454 3.825-2.035 3.2-2.739 3.917-3.871 3.917a1.545 1.545 0 01-1.186-.508l-2.017 1.744.014.017C2.01 19.518 3.058 20 4.356 20c1.963 0 3.374-.928 5.884-5.33l1.766-3.13a41.283 41.283 0 00-1.227-1.886z" fill="#2196FF"/><path d="M20.918 5.713C19.853 4.633 18.583 4 17.225 4c-1.432 0-2.637.787-3.723 1.944l-.016.016 1.382 1.24.016-.017c.715-.747 1.408-1.12 2.176-1.12.826 0 1.6.39 2.27 1.075l.015.016 1.589-1.425-.016-.016z" fill="#2196FF"/><path d="M23.998 14.125c-.06-3.467-1.27-6.566-3.064-8.396l-.016-.016-1.588 1.424.015.016c1.35 1.392 2.277 3.98 2.361 6.971v.023h2.292v-.022z" fill="#2196FF"/><path d="M18.308 16.517c-.456-.562-.99-1.365-1.698-2.528l-2.002-3.255-.012-.02-1.62 2.438.012.02 1.44 2.423c.682 1.132 1.36 2.133 2.047 2.848l.016.016 1.832-1.916-.015-.026z" fill="#0B74E5"/></svg>`
+    );
   }
-  return `<span style="width:${size}px;height:${size}px;border-radius:7px;background:rgba(255,255,255,0.06);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><img src="/static/strata-icon.svg" width="${Math.round(size * 0.72)}" height="${Math.round(size * 0.72)}" alt="" /></span>`;
+  if (n.includes("mistral") || n.includes("mixtral")) {
+    return wrap(
+      "Mistral AI",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M3 4h3.6v3.2H3V4zm14.4 0H21v3.2h-3.6V4z" fill="#FFD800"/><path d="M3 7.2h7.2v3.2H3V7.2zm10.8 0H21v3.2h-7.2V7.2z" fill="#FFAF00"/><path d="M3 10.4h18v3.2H3v-3.2z" fill="#FF8205"/><path d="M3 13.6h3.6v3.2H3v-3.2zm7.2 0h3.6v3.2h-3.6v-3.2zm7.2 0H21v3.2h-3.6v-3.2z" fill="#FA500F"/><path d="M1.2 16.8h7.2V20H1.2v-3.2zm14.4 0h7.2V20h-7.2v-3.2z" fill="#E10500"/></svg>`
+    );
+  }
+  if (n.includes("smol") || n.includes("hugging")) {
+    return wrap(
+      "HuggingFace SmolLM",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.5" fill="#FFD21E"/><circle cx="9" cy="10" r="1.4" fill="#1A1714"/><circle cx="15" cy="10" r="1.4" fill="#1A1714"/><path d="M8.5 14c1 1.6 2.2 2.2 3.5 2.2s2.5-.6 3.5-2.2" stroke="#1A1714" stroke-width="1.8" stroke-linecap="round"/></svg>`
+    );
+  }
+  if (n.includes("gemma") || n.includes("google")) {
+    return wrap(
+      "Google Gemma",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><path d="M12 2L14.8 9.2L22 12L14.8 14.8L12 22L9.2 14.8L2 12L9.2 9.2L12 2Z" fill="#60A5FA"/></svg>`
+    );
+  }
+  if (n.includes("phi") || n.includes("microsoft")) {
+    return wrap(
+      "Microsoft Phi",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="8.5" height="8.5" rx="1.2" fill="#F25022"/><rect x="12.5" y="3" width="8.5" height="8.5" rx="1.2" fill="#7FBA00"/><rect x="3" y="12.5" width="8.5" height="8.5" rx="1.2" fill="#00A4EF"/><rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1.2" fill="#FFB900"/></svg>`
+    );
+  }
+  if (n.includes("sd") || n.includes("stable") || n.includes("flux") || n.includes("diffusion")) {
+    return wrap(
+      "Diffusion Model",
+      `<svg width="${iconSz}" height="${iconSz}" viewBox="0 0 24 24" fill="none"><polygon points="12,2.5 21,19.5 3,19.5" stroke="#E05A3A" stroke-width="2" fill="rgba(224,90,58,0.18)"/><circle cx="12" cy="13.5" r="2.4" fill="#F3EFE6"/></svg>`
+    );
+  }
+  return wrap(
+    modelName || "Strata Model",
+    `<img src="/static/strata-icon.svg" width="${iconSz}" height="${iconSz}" alt="" style="border-radius:4px;display:block;" />`
+  );
 }
 
 // ============================================================
@@ -1108,10 +1200,12 @@ function renderIntegrations() {
 }
 
 // ============================================================
-// ON-DEMAND MODEL CATALOG (Zero auto-downloads at startup)
+// ON-DEMAND MODEL SEARCH & CATALOG (Zero auto-downloads at startup)
 // ============================================================
 
 let modelCatalogCache = [];
+let modelHfResults = [];
+let activeModelSearchQuery = "";
 
 async function refreshModelCatalog() {
   try {
@@ -1119,13 +1213,104 @@ async function refreshModelCatalog() {
     if (!resp.ok) return;
     const data = await resp.json();
     modelCatalogCache = data.models || [];
-    renderModelCatalog();
+    if (!activeModelSearchQuery) {
+      renderModelCatalog();
+    }
   } catch (_) {}
+}
+
+function showModelSearchError(msg) {
+  const box = document.getElementById("model-search-error");
+  const txt = document.getElementById("model-search-error-text");
+  if (!box || !txt) return;
+  if (!msg) {
+    box.classList.add("hidden");
+    return;
+  }
+  txt.textContent = msg;
+  box.classList.remove("hidden");
+}
+
+document.getElementById("btn-dismiss-model-err")?.addEventListener("click", () => {
+  showModelSearchError("");
+});
+
+async function searchModelsHub(query) {
+  activeModelSearchQuery = (query || "").trim();
+  const clearBtn = document.getElementById("btn-model-search-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !activeModelSearchQuery);
+
+  showModelSearchError("");
+  if (!activeModelSearchQuery) {
+    modelHfResults = [];
+    await refreshModelCatalog();
+    renderModelCatalog();
+    return;
+  }
+
+  const grid = document.getElementById("model-catalog-grid");
+  const hfGrid = document.getElementById("model-hf-grid");
+  const hfHead = document.getElementById("model-hf-heading");
+  if (hfHead) hfHead.classList.remove("hidden");
+  if (hfGrid) hfGrid.innerHTML = `<div class="muted" style="padding:10px 0;">${isRu() ? "Ищу safetensors-модели на HuggingFace..." : "Searching HuggingFace safetensors models..."}</div>`;
+
+  try {
+    const resp = await fetch(`/api/models/search?q=${encodeURIComponent(activeModelSearchQuery)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const curated = data.curated || [];
+    modelHfResults = data.huggingface || [];
+
+    if (data.error) {
+      showModelSearchError(data.error);
+    }
+
+    renderModelCardsInto(grid, curated);
+
+    // If user typed an exact owner/repo not in results, offer a direct load card
+    const exactRepo = activeModelSearchQuery.includes("/") ? activeModelSearchQuery : null;
+    const existsInLists =
+      exactRepo &&
+      ([...curated, ...modelHfResults].some((m) => m.repo.toLowerCase() === exactRepo.toLowerCase()));
+    const hfCards = existsInLists || !exactRepo
+      ? modelHfResults
+      : [
+          {
+            repo: exactRepo,
+            title: exactRepo.split("/").pop(),
+            params: "Custom",
+            size_hint: "safetensors",
+            layers: 0,
+            tags: ["HuggingFace"],
+            desc_en: "Load this exact HuggingFace repository directly.",
+            desc_ru: "Загрузить этот репозиторий HuggingFace напрямую.",
+            cached: false,
+          },
+          ...modelHfResults,
+        ];
+
+    if (hfCards.length > 0) {
+      if (hfHead) hfHead.classList.remove("hidden");
+      renderModelCardsInto(hfGrid, hfCards);
+    } else {
+      if (hfHead) hfHead.classList.add("hidden");
+      if (hfGrid) hfGrid.innerHTML = "";
+      if (!curated.length && !data.error) {
+        if (grid) {
+          grid.innerHTML = `<div class="muted" style="padding:10px 0;">${isRu() ? "По запросу ничего не найдено." : "No matching models found."}</div>`;
+        }
+      }
+    }
+  } catch (err) {
+    showModelSearchError(err.message || String(err));
+    if (hfGrid) hfGrid.innerHTML = "";
+  }
 }
 
 async function triggerLoadModel(modelName) {
   const clean = (modelName || "").trim();
   if (!clean) return;
+  dismissedLoadingErrKey = "";
   try {
     const resp = await fetch("/api/models/load", {
       method: "POST",
@@ -1138,19 +1323,20 @@ async function triggerLoadModel(modelName) {
     await refreshStatus();
     await refreshModelCatalog();
   } catch (err) {
-    showToast(err.message);
+    showModelSearchError(err.message);
   }
 }
 
-function renderModelCatalog() {
-  const grid = document.getElementById("model-catalog-grid");
+function renderModelCardsInto(grid, list) {
   if (!grid) return;
   const isLoadingNow = lastStatus?.loading?.status === "loading";
   const loadingRepo = isLoadingNow ? (lastStatus?.loading?.model_name || "") : "";
+  const activeName = lastStatus?.active_model?.name || "";
 
-  grid.innerHTML = modelCatalogCache
+  grid.innerHTML = list
     .map((m) => {
       const desc = isRu() ? m.desc_ru : m.desc_en;
+      const isActive = Boolean(activeName && activeName.toLowerCase() === m.repo.toLowerCase());
       const isThisLoading = isLoadingNow && loadingRepo.toLowerCase() === m.repo.toLowerCase();
       const tags = (m.tags || []).map((tg) => `<span class="badge">${escapeHtml(tg)}</span>`).join("");
       const cacheBadge = m.cached
@@ -1158,7 +1344,7 @@ function renderModelCatalog() {
         : `<span class="badge">${escapeHtml(m.size_hint)}</span>`;
 
       let actionBtn;
-      if (m.active && !isThisLoading) {
+      if (isActive && !isThisLoading) {
         actionBtn = `<button type="button" class="btn secondary xs" data-cat-open-chat="1">${escapeHtml(t("open_chat"))}</button>`;
       } else if (isThisLoading) {
         actionBtn = `<button type="button" class="btn secondary xs" disabled>${escapeHtml(t("loading_btn"))}</button>`;
@@ -1171,7 +1357,7 @@ function renderModelCatalog() {
           <div>
             <div class="skill-card-top">
               <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-                ${getModelLogoHtml(m.repo, 26)}
+                ${getModelLogoHtml(m.repo, 30)}
                 <div style="min-width:0;">
                   <div class="skill-name truncate">${escapeHtml(m.title)}</div>
                   <div class="muted mono truncate" style="font-size:11px;">${escapeHtml(m.repo)}</div>
@@ -1198,21 +1384,30 @@ function renderModelCatalog() {
   });
 }
 
-const formQuickLoad = document.getElementById("form-quick-load-model");
-if (formQuickLoad) {
-  formQuickLoad.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const inp = document.getElementById("inp-quick-model-repo");
-    const repo = inp?.value.trim();
-    if (!repo) return;
-    await triggerLoadModel(repo);
-  });
+function renderModelCatalog() {
+  const grid = document.getElementById("model-catalog-grid");
+  const hfHead = document.getElementById("model-hf-heading");
+  const hfGrid = document.getElementById("model-hf-grid");
+  renderModelCardsInto(grid, modelCatalogCache);
+  if (!activeModelSearchQuery) {
+    if (hfHead) hfHead.classList.add("hidden");
+    if (hfGrid) hfGrid.innerHTML = "";
+  }
 }
 
-const btnGoPickModel = document.getElementById("btn-go-pick-model");
-if (btnGoPickModel) {
-  btnGoPickModel.addEventListener("click", () => switchTab("lobby"));
-}
+document.getElementById("form-model-search")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = document.getElementById("inp-model-search")?.value || "";
+  await searchModelsHub(q);
+});
+
+document.getElementById("btn-model-search-clear")?.addEventListener("click", async () => {
+  const inp = document.getElementById("inp-model-search");
+  if (inp) inp.value = "";
+  await searchModelsHub("");
+});
+
+document.getElementById("btn-go-pick-model")?.addEventListener("click", () => switchTab("lobby"));
 
 // ============================================================
 // NETWORK TABS & LOBBY
@@ -1375,10 +1570,23 @@ function renderServerTabs(data) {
   });
 
   container.querySelectorAll("[data-close-server]").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
+    btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      await fetch(`/api/servers/${encodeURIComponent(btn.dataset.closeServer)}`, { method: "DELETE" });
-      await refreshStatus();
+      const serverId = btn.dataset.closeServer;
+      const srv = servers.find((x) => x.id === serverId);
+      const srvName = srv ? srv.name : serverId;
+      openConfirmDialog({
+        title: isRu() ? "Удалить вкладку сети?" : "Close network tab?",
+        message: isRu()
+          ? `Вы уверены, что хотите закрыть и удалить вкладку «${srvName}»?`
+          : `Are you sure you want to remove the network tab "${srvName}"?`,
+        confirmLabel: isRu() ? "Удалить вкладку" : "Close tab",
+        onConfirm: async () => {
+          await fetch(`/api/servers/${encodeURIComponent(serverId)}`, { method: "DELETE" });
+          showToast(isRu() ? `Вкладка «${srvName}» закрыта` : `Closed "${srvName}"`);
+          await refreshStatus();
+        },
+      });
     });
   });
 }
@@ -2059,6 +2267,17 @@ function appendMsg(cls, text) {
   if (cls === "assistant") {
     div.innerHTML = renderMarkdownSafe(text);
     bindCodeCopyButtons(div);
+  } else if (cls === "danger") {
+    const span = document.createElement("span");
+    span.textContent = text;
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "banner-dismiss-btn";
+    xBtn.title = isRu() ? "Скрыть ошибку" : "Hide error";
+    xBtn.textContent = "×";
+    xBtn.addEventListener("click", () => div.remove());
+    div.appendChild(span);
+    div.appendChild(xBtn);
   } else {
     div.textContent = text;
   }
@@ -2347,6 +2566,25 @@ function renderNodeTable(data) {
   }
 }
 
+let dismissedOfflineKey = "";
+let dismissedLoadingErrKey = "";
+
+document.getElementById("btn-dismiss-offline")?.addEventListener("click", () => {
+  const srv = lastStatus?.active_server;
+  dismissedOfflineKey = `${srv?.id || ""}:${lastStatus?.error || "offline"}`;
+  document.getElementById("offline-banner")?.classList.add("hidden");
+});
+
+document.getElementById("btn-dismiss-loading")?.addEventListener("click", () => {
+  dismissedLoadingErrKey = String(lastStatus?.loading?.error || lastStatus?.loading?.message || "err");
+  document.getElementById("loading-banner")?.classList.add("hidden");
+});
+
+document.getElementById("btn-retry-status").addEventListener("click", () => {
+  dismissedOfflineKey = "";
+  refreshStatus();
+});
+
 async function refreshStatus() {
   try {
     const r = await fetch("/api/status");
@@ -2359,19 +2597,26 @@ async function refreshStatus() {
 
     renderServerTabs(data);
 
-    // Loading progress banner for real mode first-run model download/load
+    // Loading progress banner (dismissible on error)
     const loadBanner = document.getElementById("loading-banner");
+    const btnDismissLoad = document.getElementById("btn-dismiss-loading");
     if (data.loading && data.loading.status === "loading") {
+      dismissedLoadingErrKey = "";
       loadBanner.classList.remove("hidden");
+      if (btnDismissLoad) btnDismissLoad.classList.add("hidden");
       document.getElementById("loading-banner-text").textContent = data.loading.message || "Loading model...";
       const pct = Math.max(0, Math.min(100, Number(data.loading.progress || 0)));
       document.getElementById("loading-banner-pct").textContent = `${pct}%`;
       document.getElementById("loading-bar-fill").style.width = `${pct}%`;
     } else if (data.loading && data.loading.status === "error") {
-      loadBanner.classList.remove("hidden");
-      document.getElementById("loading-banner-text").textContent = data.loading.message || data.loading.error;
-      document.getElementById("loading-banner-pct").textContent = "ERR";
-      document.getElementById("loading-bar-fill").style.width = "100%";
+      const errKey = String(data.loading.error || data.loading.message || "err");
+      if (dismissedLoadingErrKey !== errKey) {
+        loadBanner.classList.remove("hidden");
+        if (btnDismissLoad) btnDismissLoad.classList.remove("hidden");
+        document.getElementById("loading-banner-text").textContent = data.loading.message || data.loading.error;
+        document.getElementById("loading-banner-pct").textContent = "ERR";
+        document.getElementById("loading-bar-fill").style.width = "100%";
+      }
     } else {
       loadBanner.classList.add("hidden");
     }
@@ -2386,7 +2631,7 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    document.getElementById("mode-badge").textContent = `v${data.version || "1.0.0"}`;
+    document.getElementById("mode-badge").textContent = `v${data.version || "1.0.2"}`;
 
     document.getElementById("sb-dot").className = `tab-dot ${data.online ? "online" : ""}`;
     document.getElementById("sb-node").textContent = data.online
@@ -2397,16 +2642,20 @@ async function refreshStatus() {
     document.getElementById("sb-quota").textContent = `${t("quota_prefix")}: ${Math.round(totalCredits)} ${t("cr_unit")}`;
 
     const banner = document.getElementById("offline-banner");
+    const offKey = `${srv.id || ""}:${data.error || "offline"}`;
     if (data.online === false) {
-      document.getElementById("offline-banner-text").textContent = `${srv.tracker_url}: ${data.error || t("offline")}`;
-      banner.classList.remove("hidden");
+      if (dismissedOfflineKey !== offKey) {
+        document.getElementById("offline-banner-text").textContent = `${srv.tracker_url}: ${data.error || t("offline")}`;
+        banner.classList.remove("hidden");
+      }
     } else {
+      dismissedOfflineKey = "";
       banner.classList.add("hidden");
     }
 
     renderLobby(data);
     renderNodeTable(data);
-    if (modelCatalogCache.length > 0) renderModelCatalog();
+    if (modelCatalogCache.length > 0 && !activeModelSearchQuery) renderModelCatalog();
   } catch (_) {}
 }
 
