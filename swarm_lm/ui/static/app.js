@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS = {
   tokensMigratedV2: true,
   dht: true,
   askDeleteWeights: true,
+  autoUpdateCheck: true,
   permissionMode: "auto",
 };
 
@@ -612,6 +613,8 @@ function populateSettingsModal() {
   document.getElementById("set-dht").checked = !!appSettings.dht;
   const askDel = document.getElementById("set-ask-delete-weights");
   if (askDel) askDel.checked = appSettings.askDeleteWeights !== false;
+  const autoUpd = document.getElementById("set-auto-update");
+  if (autoUpd) autoUpd.checked = appSettings.autoUpdateCheck !== false;
 }
 
 // ============================================================
@@ -2185,6 +2188,33 @@ function renderLobby(data) {
         ? `${manifest.name} · ${manifest.architecture} · ${total} слоёв · d=${manifest.hidden_size} · Пиров: ${m.active_seeds ?? 0} · SHA-256`
         : `${manifest.name} · ${manifest.architecture} · ${total} layers · d=${manifest.hidden_size} · Peers: ${m.active_seeds ?? 0} · SHA-256`;
 
+      const catHit = (modelCatalogCache || []).find(
+        (c) => c.repo && manifest.name && c.repo.toLowerCase() === manifest.name.toLowerCase()
+      );
+      const estParamsNum =
+        total > 0 && manifest.hidden_size > 0
+          ? (manifest.vocab_size || 32000) * manifest.hidden_size * 2 + total * (16 * manifest.hidden_size * manifest.hidden_size)
+          : 0;
+      const fmtParams = (n) =>
+        n >= 1e9 ? `~${(n / 1e9).toFixed(n >= 1e10 ? 1 : 2)}B` : n >= 1e6 ? `~${Math.round(n / 1e6)}M` : "LLM";
+      const fmtGb = (b) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${Math.max(1, Math.round(b / 1024 ** 2))} MB`);
+      const lobbyParams = catHit?.params || (estParamsNum > 0 ? fmtParams(estParamsNum) : "LLM");
+      const lobbyWeights =
+        catHit?.cached_human ||
+        catHit?.weights_human ||
+        catHit?.size_hint ||
+        (estParamsNum > 0 ? `~${fmtGb(estParamsNum * 2)}` : "safetensors");
+      const lobbyPrecision = catHit?.precision || (lastStatus?.default_dtype || "FP16").toUpperCase();
+      const lobbyVram =
+        catHit?.vram_hint || (estParamsNum > 0 ? `~${fmtGb(estParamsNum * 2 * 1.25)}` : "—");
+      const lobbySpecsRow = `
+        <div class="model-specs-grid mono" style="margin-top:10px;">
+          <div class="spec-pill"><span>${isRu() ? "Веса" : "Weights"}</span><strong>${escapeHtml(lobbyWeights)}</strong></div>
+          <div class="spec-pill"><span>${isRu() ? "Параметры" : "Params"}</span><strong>${escapeHtml(lobbyParams)}</strong></div>
+          <div class="spec-pill"><span>${isRu() ? "Точность" : "Precision"}</span><strong>${escapeHtml(lobbyPrecision)}</strong></div>
+          <div class="spec-pill"><span>RAM/VRAM</span><strong>${escapeHtml(lobbyVram)}</strong></div>
+        </div>`;
+
       const progLeft = isRu()
         ? `Покрытие ${pct}% (${covered} из ${total} слоёв)`
         : `Coverage ${pct}% (${covered} / ${total} layers)`;
@@ -2213,6 +2243,7 @@ function renderLobby(data) {
               }
             </div>
           </div>
+          ${lobbySpecsRow}
           <div class="health-wrap">
             <div class="health-meta">
               <span>${escapeHtml(progLeft)}</span>
@@ -3664,7 +3695,11 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    document.getElementById("mode-badge").textContent = `v${data.version || "1.0.2"}`;
+    const appVer = `v${data.version || "1.0.10"}`;
+    document.getElementById("mode-badge").textContent = appVer;
+    const updCur = document.getElementById("upd-current-ver");
+    if (updCur) updCur.textContent = appVer;
+    if (data.update) renderUpdateUI(data.update);
 
     document.getElementById("sb-dot").className = `tab-dot ${data.online ? "online" : ""}`;
     document.getElementById("sb-node").textContent = data.online
@@ -4187,6 +4222,7 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     maxTokens: parseInt(document.getElementById("set-max-tokens").value, 10) || 2048,
     dht: document.getElementById("set-dht").checked,
     askDeleteWeights: !!document.getElementById("set-ask-delete-weights")?.checked,
+    autoUpdateCheck: !!document.getElementById("set-auto-update")?.checked,
   };
   saveSettings();
   try {
@@ -4268,6 +4304,158 @@ if (btnPermSel && permPop) {
 }
 
 // ============================================================
+// GITHUB RELEASES AUTO-UPDATER
+// ============================================================
+
+let dismissedUpdateVersion = "";
+
+function renderUpdateUI(u) {
+  if (!u) return;
+  const banner = document.getElementById("update-banner");
+  const bannerText = document.getElementById("update-banner-text");
+  const bannerLink = document.getElementById("update-banner-link");
+  const btnNow = document.getElementById("btn-update-now");
+  const barWrap = document.getElementById("update-bar-wrap");
+  const barFill = document.getElementById("update-bar-fill");
+
+  const statusText = document.getElementById("upd-status-text");
+  const btnSettingsInstall = document.getElementById("btn-install-update-settings");
+  const btnSettingsCheck = document.getElementById("btn-check-update");
+  const updTitle = document.getElementById("upd-box-title");
+  const updAutoLbl = document.getElementById("upd-auto-label");
+
+  if (updTitle) updTitle.textContent = isRu() ? "Обновления приложения (GitHub Releases)" : "App Updates (GitHub Releases)";
+  if (updAutoLbl) updAutoLbl.textContent = isRu() ? "Автоматически проверять обновления при запуске" : "Automatically check for updates on startup";
+  if (btnSettingsCheck) btnSettingsCheck.textContent = isRu() ? "Проверить обновления" : "Check for updates";
+
+  const st = u.status || "idle";
+  const latest = u.latest_version || u.current_version || "1.0.10";
+  const cur = u.current_version || "1.0.10";
+
+  if (statusText) {
+    if (st === "checking") {
+      statusText.textContent = isRu() ? "Проверяю новые релизы на GitHub..." : "Checking GitHub Releases...";
+    } else if (st === "available") {
+      statusText.textContent = isRu()
+        ? `Доступна новая версия v${latest} (у вас v${cur}). Установщик будет проверен по SHA-256.`
+        : `Strata v${latest} is available (current v${cur}). Installer will be SHA-256 verified.`;
+    } else if (st === "downloading") {
+      statusText.textContent = isRu()
+        ? `Скачивание обновления v${latest}... ${u.progress || 0}%`
+        : `Downloading update v${latest}... ${u.progress || 0}%`;
+    } else if (st === "installing") {
+      statusText.textContent = isRu()
+        ? `Установщик v${latest} запущен${u.sha256_verified ? " (SHA-256 подтверждён)" : ""}.`
+        : `Installer v${latest} launched${u.sha256_verified ? " (SHA-256 verified)" : ""}.`;
+    } else if (st === "up_to_date") {
+      statusText.textContent = isRu()
+        ? `Установлена актуальная версия Strata v${cur}.`
+        : `You are running the latest version (Strata v${cur}).`;
+    } else if (st === "error") {
+      statusText.textContent = isRu() ? `Ошибка обновления: ${u.error || ""}` : `Update error: ${u.error || ""}`;
+    }
+  }
+
+  if (btnSettingsInstall) {
+    const canInstall = (u.update_available || st === "available") && st !== "downloading" && st !== "installing";
+    btnSettingsInstall.classList.toggle("hidden", !canInstall);
+    btnSettingsInstall.textContent = isRu() ? `Установить v${latest}` : `Install v${latest}`;
+  }
+
+  if (!banner) return;
+  const shouldShow =
+    (u.update_available && dismissedUpdateVersion !== latest) ||
+    st === "downloading" ||
+    st === "installing";
+
+  banner.classList.toggle("hidden", !shouldShow);
+  if (!shouldShow) return;
+
+  if (bannerLink && u.release_url) {
+    bannerLink.href = u.release_url;
+    bannerLink.textContent = isRu() ? "Что нового" : "Release notes";
+  }
+
+  if (st === "downloading") {
+    if (bannerText) {
+      bannerText.textContent = isRu()
+        ? `Скачивание Strata v${latest}... ${u.progress || 0}%`
+        : `Downloading Strata v${latest}... ${u.progress || 0}%`;
+    }
+    if (btnNow) {
+      btnNow.disabled = true;
+      btnNow.textContent = `${u.progress || 0}%`;
+    }
+    if (barWrap) barWrap.classList.remove("hidden");
+    if (barFill) barFill.style.width = `${Math.max(5, u.progress || 0)}%`;
+  } else if (st === "installing") {
+    if (bannerText) {
+      bannerText.textContent = isRu()
+        ? `Запущен установщик Strata v${latest}${u.sha256_verified ? " · SHA-256 OK" : ""}`
+        : `Launching Strata v${latest} installer${u.sha256_verified ? " · SHA-256 OK" : ""}`;
+    }
+    if (btnNow) {
+      btnNow.disabled = true;
+      btnNow.textContent = isRu() ? "Установка..." : "Installing...";
+    }
+    if (barWrap) barWrap.classList.remove("hidden");
+    if (barFill) barFill.style.width = "100%";
+  } else {
+    if (bannerText) {
+      bannerText.textContent = isRu()
+        ? `Доступно обновление Strata v${latest} (текущая v${cur})`
+        : `Strata v${latest} is available (current v${cur})`;
+    }
+    if (btnNow) {
+      btnNow.disabled = false;
+      btnNow.textContent = isRu() ? "Обновить сейчас" : "Update now";
+    }
+    if (barWrap) barWrap.classList.add("hidden");
+  }
+}
+
+async function checkForUpdates(silent = false) {
+  try {
+    const resp = await fetch("/api/update/check", { method: "POST" });
+    const data = await resp.json();
+    renderUpdateUI(data);
+    if (!silent) {
+      if (data.update_available) {
+        dismissedUpdateVersion = "";
+        renderUpdateUI(data);
+        showToast(isRu() ? `Доступна Strata v${data.latest_version}` : `Strata v${data.latest_version} available`);
+      } else if (data.error) {
+        showToast(isRu() ? `Не удалось проверить обновления` : `Update check failed`);
+      } else {
+        showToast(isRu() ? `Установлена последняя версия v${data.current_version}` : `Already up to date (v${data.current_version})`);
+      }
+    }
+  } catch (_) {
+    if (!silent) showToast(isRu() ? "Ошибка проверки обновлений" : "Update check failed");
+  }
+}
+
+async function installAvailableUpdate() {
+  try {
+    const resp = await fetch("/api/update/install", { method: "POST" });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Update install failed");
+    renderUpdateUI(data);
+    showToast(isRu() ? "Скачиваю обновление с GitHub..." : "Downloading update from GitHub...");
+  } catch (err) {
+    showToast(err.message || String(err));
+  }
+}
+
+document.getElementById("btn-update-now")?.addEventListener("click", () => installAvailableUpdate());
+document.getElementById("btn-install-update-settings")?.addEventListener("click", () => installAvailableUpdate());
+document.getElementById("btn-check-update")?.addEventListener("click", () => checkForUpdates(false));
+document.getElementById("btn-dismiss-update")?.addEventListener("click", () => {
+  dismissedUpdateVersion = lastStatus?.update?.latest_version || "dismissed";
+  document.getElementById("update-banner")?.classList.add("hidden");
+});
+
+// ============================================================
 // BOOT
 // ============================================================
 
@@ -4281,3 +4469,6 @@ refreshHardware(true, true);
 refreshStatus();
 setInterval(refreshStatus, 2500);
 setInterval(() => refreshHardware(false, false), 4000);
+if (appSettings.autoUpdateCheck !== false) {
+  setTimeout(() => checkForUpdates(true), 2500);
+}

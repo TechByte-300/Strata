@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import mimetypes
@@ -22,6 +23,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from swarm_lm import __version__ as APP_VERSION
 from swarm_lm.client import SwarmClient
 from swarm_lm.hardware import (
     apply_resource_limits,
@@ -54,6 +56,12 @@ from swarm_lm.skills_hub import (
     search_github_skills,
     toggle_installed_skill,
     update_installed_skill,
+)
+from swarm_lm.updater import (
+    DEFAULT_GITHUB_REPO,
+    check_github_release,
+    download_and_verify_release,
+    launch_installer,
 )
 from swarm_lm.workflow_engine import execute_workflow_stream
 
@@ -194,16 +202,164 @@ def _format_gb(num_bytes: float) -> str:
     return f"{round(mb)} MB"
 
 
+def _detect_precision_and_bpp(
+    repo_id: str,
+    raw_tags: list[str],
+    cfg: dict[str, Any],
+) -> tuple[str, float]:
+    """Infer precision label and bytes-per-parameter from config, repo name, or tags."""
+    qcfg = cfg.get("quantization_config") if isinstance(cfg.get("quantization_config"), dict) else {}
+    bits = qcfg.get("bits")
+    qmethod = str(qcfg.get("quant_method") or "").upper()
+    if bits == 4 or qmethod in {"AWQ", "GPTQ"}:
+        return (qmethod if qmethod in {"AWQ", "GPTQ"} else "INT4"), 0.55
+    if bits == 8 or qmethod in {"FP8", "F8"}:
+        return ("FP8" if "FP8" in qmethod or "F8" in qmethod else "INT8"), 1.0
+
+    hay = f"{repo_id} {' '.join(raw_tags)}".upper()
+    quant_patterns: list[tuple[str, str, float]] = [
+        (r"\bQ2_K[A-Z_]*\b", "Q2_K", 0.35),
+        (r"\bQ3_K[A-Z_]*\b", "Q3_K", 0.45),
+        (r"\bQ4_K[A-Z_]*\b|\bQ4_0\b|\bIQ4_[A-Z]+\b", "Q4_K", 0.56),
+        (r"\bQ5_K[A-Z_]*\b|\bQ5_0\b", "Q5_K", 0.69),
+        (r"\bQ6_K\b", "Q6_K", 0.82),
+        (r"\bQ8_0\b", "Q8_0", 1.05),
+        (r"\bAWQ\b", "AWQ 4-bit", 0.55),
+        (r"\bGPTQ\b", "GPTQ 4-bit", 0.55),
+        (r"\b(INT4|4BIT|4-BIT|NF4|BNB-4BIT)\b", "INT4", 0.55),
+        (r"\b(FP8|F8_E4M3)\b", "FP8", 1.0),
+        (r"\b(INT8|8BIT|8-BIT)\b", "INT8", 1.0),
+        (r"\bFP32\b|\bF32\b", "FP32", 4.0),
+        (r"\bFP16\b|\bF16\b", "FP16", 2.0),
+        (r"\bBF16\b", "BF16", 2.0),
+    ]
+    for pat, label, bpp in quant_patterns:
+        if re.search(pat, hay):
+            return label, bpp
+
+    td = str(cfg.get("torch_dtype") or cfg.get("dtype") or "").lower()
+    if "bfloat16" in td or td == "bf16":
+        return "BF16", 2.0
+    if "float16" in td or td == "fp16" or td == "f16":
+        return "FP16", 2.0
+    if "float32" in td or td == "fp32" or td == "f32":
+        return "FP32", 4.0
+    if "float8" in td or "fp8" in td:
+        return "FP8", 1.0
+    if "int8" in td:
+        return "INT8", 1.0
+    if "int4" in td:
+        return "INT4", 0.55
+
+    if "GGUF" in hay:
+        return "GGUF", 0.6
+    return "BF16", 2.0
+
+
+def _extract_config_fields(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Extract architecture, layers, hidden_size, vocab_size, intermediate_size & context_len from HF config."""
+    sub = (
+        cfg.get("text_config")
+        if isinstance(cfg.get("text_config"), dict)
+        else (
+            cfg.get("llm_config")
+            if isinstance(cfg.get("llm_config"), dict)
+            else (cfg.get("language_config") if isinstance(cfg.get("language_config"), dict) else {})
+        )
+    )
+
+    def _pick(*keys: str) -> Any:
+        for k in keys:
+            val = cfg.get(k)
+            if val not in (None, "", 0, []):
+                return val
+            val2 = sub.get(k)
+            if val2 not in (None, "", 0, []):
+                return val2
+        return None
+
+    archs = _pick("architectures") or []
+    if isinstance(archs, list) and archs:
+        arch = str(archs[0])
+    else:
+        arch = str(_pick("model_type") or "")
+    layers = int(_pick("num_hidden_layers", "n_layer", "num_layers") or 0)
+    hidden_size = int(_pick("hidden_size", "n_embd", "d_model") or 0)
+    vocab_size = int(_pick("vocab_size") or 0)
+    intermediate_size = int(_pick("intermediate_size", "n_inner", "ffn_dim") or 0)
+    max_pos = int(_pick("max_position_embeddings", "n_positions", "max_seq_len", "seq_length", "n_ctx") or 0)
+    ctx_str = f"{max_pos // 1024}K" if max_pos >= 1024 else (str(max_pos) if max_pos > 0 else "")
+    return {
+        "arch": arch,
+        "layers": layers,
+        "hidden_size": hidden_size,
+        "vocab_size": vocab_size,
+        "intermediate_size": intermediate_size,
+        "context_len": ctx_str,
+    }
+
+
+def _estimate_params_from_config(layers: int, hidden_size: int, vocab_size: int, intermediate_size: int = 0) -> int:
+    """Estimate transformer parameter count when safetensors/gguf totals are unavailable."""
+    if layers <= 0 or hidden_size <= 0:
+        return 0
+    inter = intermediate_size if intermediate_size > 0 else int(hidden_size * 3.5)
+    emb = (vocab_size if vocab_size > 0 else 32000) * hidden_size * 2
+    per_layer = (4 * hidden_size * hidden_size) + (3 * hidden_size * inter)
+    return int(emb + layers * per_layer)
+
+
+def _apply_raw_config_to_card(card: dict[str, Any], raw_cfg: dict[str, Any]) -> None:
+    """Enrich an existing model card dict in-place with fields from config.json."""
+    if not isinstance(raw_cfg, dict):
+        return
+    cf = _extract_config_fields(raw_cfg)
+    if cf["layers"] > 0 and not card.get("layers"):
+        card["layers"] = cf["layers"]
+    if cf["hidden_size"] > 0 and not card.get("hidden_size"):
+        card["hidden_size"] = cf["hidden_size"]
+    if cf["vocab_size"] > 0 and not card.get("vocab_size"):
+        card["vocab_size"] = cf["vocab_size"]
+    if cf["context_len"] and not card.get("context_len"):
+        card["context_len"] = cf["context_len"]
+    if cf["arch"] and not card.get("arch"):
+        card["arch"] = cf["arch"]
+
+    # Upgrade precision if still default and config specifies torch_dtype / quantization_config
+    prec, bpp = _detect_precision_and_bpp(card.get("repo", ""), card.get("tags") or [], raw_cfg)
+    if (not card.get("precision") or card.get("precision") == "BF16") and prec != "BF16":
+        card["precision"] = prec
+
+    # Estimate params & weights/VRAM if still missing
+    if card.get("params") in (None, "", "LLM", "Cached", "Custom"):
+        est = _estimate_params_from_config(
+            int(card.get("layers") or 0),
+            int(card.get("hidden_size") or 0),
+            int(card.get("vocab_size") or 0),
+            cf["intermediate_size"],
+        )
+        if est > 0:
+            card["params"] = f"~{_format_params_count(est)}"
+            if card.get("vram_hint") in (None, "", "—"):
+                w_bytes = float(est) * bpp
+                card["weights_human"] = f"~{_format_gb(w_bytes)}"
+                card["size_hint"] = card["weights_human"]
+                card["vram_hint"] = f"~{_format_gb(w_bytes * 1.25)}"
+
+
 def _extract_hf_model_specs(item: dict[str, Any], repo_id: str) -> dict[str, Any]:
     """Extract real parameter count, weight size, precision, architecture, layers & context from HF API item."""
     st = item.get("safetensors") or {}
-    params_map = st.get("parameters") or {}
-    total_params = int(st.get("total") or 0)
+    gguf = item.get("gguf") if isinstance(item.get("gguf"), dict) else {}
+    cfg = item.get("config") if isinstance(item.get("config"), dict) else {}
+    raw_tags = [str(t) for t in (item.get("tags") or [])]
 
-    precision = "BF16"
+    params_map = st.get("parameters") or {}
+    total_params = int(st.get("total") or gguf.get("total") or 0)
+
+    precision, bpp = _detect_precision_and_bpp(repo_id, raw_tags, cfg)
     weights_bytes = 0.0
     if isinstance(params_map, dict) and params_map:
-        # Pick dominant dtype and compute exact byte footprint
         dominant = max(params_map.items(), key=lambda kv: int(kv[1] or 0))[0]
         precision_map = {
             "BF16": "BF16",
@@ -224,29 +380,68 @@ def _extract_hf_model_specs(item: dict[str, Any], repo_id: str) -> dict[str, Any
 
     params_str = _format_params_count(total_params) if total_params > 0 else ""
     if not params_str:
-        m = re.search(r"(\d+(?:\.\d+)?)\s*([BM])\b", repo_id, re.IGNORECASE)
-        if m:
-            params_str = f"{m.group(1)}{m.group(2).upper()}"
-            num = float(m.group(1))
-            mult = 1_000_000_000 if m.group(2).upper() == "B" else 1_000_000
-            weights_bytes = num * mult * 2.0
+        # Handle MoE names like 8x7B, 16x2.8B
+        moe = re.search(r"(\d+)\s*[xX]\s*(\d+(?:\.\d+)?)\s*([BM])\b", repo_id, re.IGNORECASE)
+        if moe:
+            experts = int(moe.group(1))
+            per_exp = float(moe.group(2))
+            unit = moe.group(3).upper()
+            mult = 1_000_000_000 if unit == "B" else 1_000_000
+            total_params = int(experts * per_exp * mult)
+            params_str = f"{experts}x{moe.group(2)}{unit}"
+        else:
+            m = re.search(r"(\d+(?:\.\d+)?)\s*([BM])\b", repo_id, re.IGNORECASE)
+            if m:
+                params_str = f"{m.group(1)}{m.group(2).upper()}"
+                num = float(m.group(1))
+                mult = 1_000_000_000 if m.group(2).upper() == "B" else 1_000_000
+                total_params = int(num * mult)
 
-    weights_human = _format_gb(weights_bytes) if weights_bytes > 0 else "safetensors"
-    vram_hint = f"~{_format_gb(weights_bytes * 1.25)}" if weights_bytes > 0 else "—"
+    cf = _extract_config_fields(cfg)
+    arch = cf["arch"] or str(gguf.get("architecture") or "")
+    layers = cf["layers"]
+    hidden_size = cf["hidden_size"]
+    vocab_size = cf["vocab_size"]
+    ctx_str = cf["context_len"]
+    if not ctx_str and gguf.get("context_length"):
+        g_ctx = int(gguf.get("context_length") or 0)
+        ctx_str = f"{g_ctx // 1024}K" if g_ctx >= 1024 else (str(g_ctx) if g_ctx > 0 else "")
 
-    cfg = item.get("config") or {}
-    text_cfg = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
-    archs = cfg.get("architectures") or text_cfg.get("architectures") or []
-    arch = str(archs[0]) if archs else str(cfg.get("model_type") or text_cfg.get("model_type") or "")
-    layers = int(cfg.get("num_hidden_layers") or text_cfg.get("num_hidden_layers") or 0)
-    hidden_size = int(cfg.get("hidden_size") or text_cfg.get("hidden_size") or 0)
-    vocab_size = int(cfg.get("vocab_size") or text_cfg.get("vocab_size") or 0)
-    max_pos = int(cfg.get("max_position_embeddings") or text_cfg.get("max_position_embeddings") or 0)
-    ctx_str = f"{max_pos // 1024}K" if max_pos >= 1024 else (str(max_pos) if max_pos > 0 else "")
+    if total_params <= 0:
+        est = _estimate_params_from_config(layers, hidden_size, vocab_size, cf["intermediate_size"])
+        if est > 0:
+            total_params = est
+            params_str = f"~{_format_params_count(est)}"
 
-    raw_tags = [str(t) for t in (item.get("tags") or [])]
+    # Fall back to summing weight file sizes from siblings if present
+    if weights_bytes <= 0:
+        siblings = item.get("siblings") or []
+        if isinstance(siblings, list):
+            st_sum = sum(
+                float(s.get("size") or 0)
+                for s in siblings
+                if isinstance(s, dict) and str(s.get("rfilename") or "").lower().endswith(".safetensors")
+            )
+            if st_sum > 0:
+                weights_bytes = st_sum
+            else:
+                bin_sum = sum(
+                    float(s.get("size") or 0)
+                    for s in siblings
+                    if isinstance(s, dict)
+                    and str(s.get("rfilename") or "").lower().endswith((".bin", ".gguf"))
+                )
+                if bin_sum > 0:
+                    weights_bytes = bin_sum
+
+    if weights_bytes <= 0 and total_params > 0:
+        weights_bytes = float(total_params) * bpp
+
     has_safetensors = bool(st) or any(t.lower() == "safetensors" for t in raw_tags)
-    fmt_label = "safetensors" if has_safetensors else ("GGUF" if any(t.lower() == "gguf" for t in raw_tags) else "weights")
+    fmt_label = "safetensors" if has_safetensors else ("GGUF" if (bool(gguf) or any(t.lower() == "gguf" for t in raw_tags)) else "weights")
+
+    weights_human = _format_gb(weights_bytes) if weights_bytes > 0 else fmt_label
+    vram_hint = f"~{_format_gb(weights_bytes * 1.25)}" if weights_bytes > 0 else "—"
 
     return {
         "params": params_str or "LLM",
@@ -263,6 +458,30 @@ def _extract_hf_model_specs(item: dict[str, Any], repo_id: str) -> dict[str, Any
         "vocab_size": vocab_size,
         "context_len": ctx_str,
     }
+
+
+def _read_local_cached_model_specs(model_dir: Path, repo_name: str, cached_bytes: int) -> dict[str, Any]:
+    """Build full specs for a locally cached model by reading its cached config.json."""
+    raw_cfg: dict[str, Any] = {}
+    cfg_candidates = [model_dir / "config.json"]
+    snapshots_dir = model_dir / "snapshots"
+    if snapshots_dir.exists() and snapshots_dir.is_dir():
+        for snap in sorted(snapshots_dir.iterdir(), reverse=True):
+            cfg_candidates.append(snap / "config.json")
+    for cand in cfg_candidates:
+        if cand.exists() and cand.is_file():
+            try:
+                raw_cfg = json.loads(cand.read_text(encoding="utf-8"))
+                break
+            except Exception:
+                pass
+
+    specs = _extract_hf_model_specs({"config": raw_cfg, "tags": ["safetensors"]}, repo_name)
+    if cached_bytes > 0:
+        specs["weights_human"] = _format_gb(float(cached_bytes))
+        specs["size_hint"] = specs["weights_human"]
+        specs["vram_hint"] = f"~{_format_gb(float(cached_bytes) * 1.25)}"
+    return specs
 
 
 def _parse_hf_repo_input(raw: str) -> str | None:
@@ -780,14 +999,142 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.10"
+        data["version"] = APP_VERSION
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
         data["active_server"] = _public_server_view(srv)
         data["servers"] = [_public_server_view(s) for s in servers]
         data["cwd"] = str(Path.cwd())
+        data["update"] = {
+            "status": update_state["status"],
+            "current_version": update_state["current_version"],
+            "latest_version": update_state["latest_version"],
+            "update_available": update_state["update_available"],
+            "progress": update_state["progress"],
+            "message": update_state["message"],
+            "release_url": update_state["release_url"],
+            "asset_name": update_state["asset_name"],
+            "sha256_verified": update_state["sha256_verified"],
+            "error": update_state["error"],
+        }
         return data
+
+    update_state: dict[str, Any] = {
+        "status": "idle",
+        "repo": DEFAULT_GITHUB_REPO,
+        "current_version": APP_VERSION,
+        "latest_version": APP_VERSION,
+        "tag_name": f"v{APP_VERSION}",
+        "update_available": False,
+        "release_url": f"https://github.com/{DEFAULT_GITHUB_REPO}/releases",
+        "release_name": "",
+        "release_notes": "",
+        "published_at": None,
+        "asset_name": None,
+        "asset_size": 0,
+        "download_url": None,
+        "sha256_url": None,
+        "progress": 0,
+        "message": "",
+        "downloaded_path": None,
+        "sha256_verified": False,
+        "checked_at": None,
+        "error": None,
+    }
+    update_task_holder: dict[str, asyncio.Task[Any] | None] = {"task": None}
+
+    @app.get("/api/update/status")
+    async def api_update_status() -> dict[str, Any]:
+        return dict(update_state)
+
+    @app.post("/api/update/check")
+    async def api_update_check() -> dict[str, Any]:
+        if update_state["status"] in ("downloading", "installing"):
+            return dict(update_state)
+        update_state["status"] = "checking"
+        update_state["error"] = None
+        update_state["message"] = "Checking GitHub Releases..."
+        try:
+            res = await check_github_release(
+                current_version=APP_VERSION,
+                repo=update_state["repo"],
+                http_client=github_http_client_override,
+            )
+            update_state.update(res)
+            if res.get("update_available"):
+                update_state["status"] = "available"
+                update_state["message"] = f"Strata v{res['latest_version']} is available"
+            else:
+                update_state["status"] = "up_to_date"
+                update_state["message"] = f"Strata v{APP_VERSION} is up to date"
+        except Exception as exc:
+            update_state["status"] = "error"
+            update_state["error"] = str(exc)
+            update_state["message"] = f"Update check failed: {exc}"
+        return dict(update_state)
+
+    @app.post("/api/update/install")
+    async def api_update_install() -> dict[str, Any]:
+        if update_state["status"] == "downloading":
+            return dict(update_state)
+
+        # Refresh release info if not checked yet
+        if not update_state.get("download_url"):
+            try:
+                res = await check_github_release(
+                    current_version=APP_VERSION,
+                    repo=update_state["repo"],
+                    http_client=github_http_client_override,
+                )
+                update_state.update(res)
+            except Exception as exc:
+                update_state["status"] = "error"
+                update_state["error"] = str(exc)
+                raise HTTPException(status_code=502, detail=f"Update check failed: {exc}") from exc
+
+        download_url = update_state.get("download_url")
+        asset_name = update_state.get("asset_name")
+        if not download_url or not asset_name:
+            raise HTTPException(
+                status_code=404,
+                detail="No Windows installer asset found in the latest GitHub release.",
+            )
+
+        update_state["status"] = "downloading"
+        update_state["progress"] = 5
+        update_state["error"] = None
+        update_state["message"] = f"Downloading {asset_name}..."
+
+        async def _run_download_and_launch() -> None:
+            def _on_progress(pct: int, msg: str) -> None:
+                update_state["progress"] = pct
+                update_state["message"] = msg
+
+            try:
+                dl = await download_and_verify_release(
+                    download_url=download_url,
+                    asset_name=asset_name,
+                    sha256_url=update_state.get("sha256_url"),
+                    http_client=github_http_client_override,
+                    progress_cb=_on_progress,
+                )
+                update_state["downloaded_path"] = dl["path"]
+                update_state["sha256_verified"] = dl["sha256_verified"]
+                update_state["status"] = "installing"
+                update_state["progress"] = 100
+                update_state["message"] = f"Launching {asset_name}..."
+                launched = launch_installer(dl["path"])
+                if not launched:
+                    update_state["status"] = "ready_to_install"
+                    update_state["message"] = f"Downloaded to {dl['path']}"
+            except Exception as exc:
+                update_state["status"] = "error"
+                update_state["error"] = str(exc)
+                update_state["message"] = f"Update failed: {exc}"
+
+        update_task_holder["task"] = asyncio.create_task(_run_download_and_launch())
+        return dict(update_state)
 
     avatar_mem_cache: dict[str, tuple[bytes, str]] = {}
 
@@ -897,19 +1244,18 @@ def create_ui_app(
                     "active": bool(active_name and active_name.lower() == key),
                 }
             )
-        # Also list any extra models already cached on disk
+        # Also list any extra models already cached on disk (with full specs from local config.json)
         for m in stats.get("models", []):
             key = m["name"].lower()
             if key in seen or m.get("bytes", 0) <= 1024 * 1024:
                 continue
+            local_specs = _read_local_cached_model_specs(Path(m["path"]), m["name"], int(m.get("bytes") or 0))
             items.append(
                 {
                     "repo": m["name"],
                     "title": m["name"].split("/")[-1],
-                    "params": "Cached",
-                    "size_hint": m["human"],
-                    "layers": 0,
-                    "tags": ["Local Cache"],
+                    **local_specs,
+                    "tags": ["Local Cache", local_specs.get("format") or "safetensors"],
                     "desc_en": "Downloaded locally in Strata cache.",
                     "desc_ru": "Модель уже скачана в локальный кэш Strata.",
                     "cached": True,
@@ -918,6 +1264,38 @@ def create_ui_app(
                 }
             )
         return {"models": items, "loading": dict(model_status)}
+
+    hf_config_cache: dict[str, dict[str, Any]] = {}
+
+    async def _enrich_card_from_hf_config(client: httpx.AsyncClient, card: dict[str, Any]) -> None:
+        repo = card.get("repo") or ""
+        if not repo or card.get("gated"):
+            return
+        needs = (
+            not card.get("layers")
+            or not card.get("context_len")
+            or card.get("vram_hint") in (None, "", "—")
+            or card.get("params") in (None, "", "LLM")
+        )
+        if not needs:
+            return
+        key = repo.lower()
+        if key in hf_config_cache:
+            _apply_raw_config_to_card(card, hf_config_cache[key])
+            return
+        try:
+            cfg_r = await client.get(
+                f"https://huggingface.co/{repo}/raw/main/config.json",
+                headers={"User-Agent": f"Strata-Desktop/{APP_VERSION}"},
+                timeout=2.8,
+            )
+            if cfg_r.status_code == 200:
+                raw_cfg = cfg_r.json()
+                if isinstance(raw_cfg, dict):
+                    hf_config_cache[key] = raw_cfg
+                    _apply_raw_config_to_card(card, raw_cfg)
+        except Exception:
+            pass
 
     def _build_hf_model_card(item: dict[str, Any], cached_by_name: dict[str, Any]) -> dict[str, Any] | None:
         repo_id = str(item.get("id") or item.get("modelId") or "").strip()
@@ -986,6 +1364,7 @@ def create_ui_app(
                 f"https://huggingface.co/api/models/{repo}",
                 params=[
                     ("expand[]", "safetensors"),
+                    ("expand[]", "gguf"),
                     ("expand[]", "config"),
                     ("expand[]", "downloads"),
                     ("expand[]", "likes"),
@@ -993,39 +1372,12 @@ def create_ui_app(
                     ("expand[]", "gated"),
                     ("expand[]", "pipeline_tag"),
                 ],
-                headers={"User-Agent": "Strata-Desktop/1.0"},
+                headers={"User-Agent": f"Strata-Desktop/{APP_VERSION}"},
             )
             if resp.status_code == 200:
                 card = _build_hf_model_card(resp.json(), cached_by_name)
                 if card is not None:
-                    # HF metadata API omits num_hidden_layers on many repos; enrich from raw config.json
-                    if not card.get("layers") or not card.get("context_len"):
-                        try:
-                            cfg_r = await client.get(
-                                f"https://huggingface.co/{repo}/raw/main/config.json",
-                                headers={"User-Agent": "Strata-Desktop/1.0"},
-                                timeout=4.0,
-                            )
-                            if cfg_r.status_code == 200:
-                                raw_cfg = cfg_r.json()
-                                tcfg = raw_cfg.get("text_config") if isinstance(raw_cfg.get("text_config"), dict) else {}
-                                layers_val = int(raw_cfg.get("num_hidden_layers") or tcfg.get("num_hidden_layers") or 0)
-                                hidden_val = int(raw_cfg.get("hidden_size") or tcfg.get("hidden_size") or 0)
-                                vocab_val = int(raw_cfg.get("vocab_size") or tcfg.get("vocab_size") or 0)
-                                max_pos = int(raw_cfg.get("max_position_embeddings") or tcfg.get("max_position_embeddings") or 0)
-                                archs = raw_cfg.get("architectures") or tcfg.get("architectures") or []
-                                if layers_val > 0:
-                                    card["layers"] = layers_val
-                                if hidden_val > 0:
-                                    card["hidden_size"] = hidden_val
-                                if vocab_val > 0:
-                                    card["vocab_size"] = vocab_val
-                                if max_pos > 0:
-                                    card["context_len"] = f"{max_pos // 1024}K" if max_pos >= 1024 else str(max_pos)
-                                if archs and not card.get("arch"):
-                                    card["arch"] = str(archs[0])
-                        except Exception:
-                            pass
+                    await _enrich_card_from_hf_config(client, card)
                     return {"model": card}
             if curated_hit is not None:
                 c = cached_by_name.get(repo.lower())
@@ -1083,6 +1435,7 @@ def create_ui_app(
             client = github_http_client_override or httpx.AsyncClient(timeout=10.0, follow_redirects=True)
             expand_params = [
                 ("expand[]", "safetensors"),
+                ("expand[]", "gguf"),
                 ("expand[]", "config"),
                 ("expand[]", "downloads"),
                 ("expand[]", "likes"),
@@ -1138,6 +1491,27 @@ def create_ui_app(
 
                 if not any_ok and not hf_matches and last_status is not None:
                     hf_error = f"HuggingFace Hub returned HTTP {last_status}"
+
+                # 3. Enrich cards missing layers/context/VRAM from raw config.json concurrently (cached in-memory)
+                to_enrich = [
+                    c
+                    for c in hf_matches[:15]
+                    if not c.get("gated")
+                    and (
+                        not c.get("layers")
+                        or not c.get("context_len")
+                        or c.get("vram_hint") in (None, "", "—")
+                        or c.get("params") in (None, "", "LLM")
+                    )
+                ]
+                if to_enrich:
+                    sem = asyncio.Semaphore(6)
+
+                    async def _bounded_enrich(card_item: dict[str, Any]) -> None:
+                        async with sem:
+                            await _enrich_card_from_hf_config(client, card_item)
+
+                    await asyncio.gather(*(_bounded_enrich(c) for c in to_enrich), return_exceptions=True)
             except Exception as exc:
                 if not hf_matches:
                     hf_error = f"HuggingFace search unavailable: {exc}"

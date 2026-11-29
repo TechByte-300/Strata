@@ -2970,3 +2970,41 @@ html, body {
 .ping-good { color: var(--success); }
 .ping-mid { color: var(--warning); }
 .ping-bad { color: var(--danger); }
+
+/* GitHub Auto-Update Banner */
+.update-banner {
+  padding: 9px 18px;
+  background: linear-gradient(90deg, rgba(224, 90, 58, 0.14), rgba(224, 90, 58, 0.04));
+  border-bottom: 1px solid rgba(224, 90, 58, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.update-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.update-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e05a3a;
+  box-shadow: 0 0 0 3px rgba(224, 90, 58, 0.22);
+  flex-shrink: 0;
+}
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

@@ -135,6 +135,22 @@
 
       <!-- MAIN WORKSPACE -->
       <main class="workspace">
+        <!-- GitHub Auto-Update banner -->
+        <div id="update-banner" class="update-banner hidden">
+          <div class="update-banner-row">
+            <div class="update-banner-info">
+              <span class="update-dot"></span>
+              <span id="update-banner-text">New Strata update available</span>
+            </div>
+            <div class="update-banner-actions">
+              <a id="update-banner-link" class="btn ghost xs" href="#" target="_blank" rel="noopener noreferrer">Release notes</a>
+              <button type="button" id="btn-update-now" class="btn primary xs">Update now</button>
+              <button type="button" id="btn-dismiss-update" class="banner-dismiss-btn" title="Dismiss">×</button>
+            </div>
+          </div>
+          <div id="update-bar-wrap" class="loading-bar-track hidden"><div id="update-bar-fill" class="loading-bar-fill" style="width:0%"></div></div>
+        </div>
+
         <!-- Model loading banner (dismissible on error) -->
         <div id="loading-banner" class="loading-banner hidden">
           <div class="loading-banner-top">
@@ -663,6 +679,24 @@
                 <code id="cache-dir-path">~/.cache/strata/models</code>
               </div>
               <div id="cache-models-list" style="display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
+            </div>
+
+            <div class="info-box" style="margin-top:10px;" id="update-settings-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px;">
+                <div>
+                  <strong id="upd-box-title">App Updates (GitHub Releases)</strong>
+                  <span id="upd-current-ver" class="mono" style="margin-left:8px;color:var(--accent);">v1.0.10</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button type="button" id="btn-check-update" class="btn secondary xs">Check for updates</button>
+                  <button type="button" id="btn-install-update-settings" class="btn primary xs hidden">Install update</button>
+                </div>
+              </div>
+              <div id="upd-status-text" class="muted" style="font-size:12px;margin-bottom:8px;">Checks GitHub Releases and verifies SHA-256 automatically.</div>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;cursor:pointer;">
+                <span id="upd-auto-label">Automatically check for updates on startup</span>
+                <input type="checkbox" id="set-auto-update" checked />
+              </label>
             </div>
           </div>
 
