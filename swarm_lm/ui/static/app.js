@@ -1633,9 +1633,17 @@ function renderModelCardsInto(grid, list) {
 
       let actionBtn;
       if (isActive && !isThisLoading) {
-        actionBtn = `<button type="button" class="btn secondary xs" data-cat-open-chat="1">${escapeHtml(t("open_chat"))}</button>`;
+        actionBtn = `
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn secondary xs" data-cat-open-chat="1">${escapeHtml(t("open_chat"))}</button>
+            <button type="button" class="btn danger-outline xs" data-unload-model-name="${escapeHtml(m.repo)}" title="${escapeHtml(isRu() ? "Убрать модель из работы и освободить память" : "Unload model from memory")}">${escapeHtml(isRu() ? "Убрать" : "Unload")}</button>
+          </div>`;
       } else if (isThisLoading) {
-        actionBtn = `<button type="button" class="btn secondary xs" disabled>${escapeHtml(t("loading_btn"))}</button>`;
+        actionBtn = `
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn secondary xs" disabled>${escapeHtml(t("loading_btn"))}</button>
+            <button type="button" class="btn danger-outline xs" data-unload-model-name="${escapeHtml(m.repo)}">${escapeHtml(isRu() ? "Отмена" : "Cancel")}</button>
+          </div>`;
       } else {
         actionBtn = `<button type="button" class="btn ${m.cached ? "secondary" : "primary"} xs" data-load-model="${escapeHtml(m.repo)}" ${isLoadingNow ? "disabled" : ""}>${escapeHtml(m.cached ? t("load_cached_btn") : t("load_btn"))}</button>`;
       }
@@ -1692,6 +1700,26 @@ function renderModelCardsInto(grid, list) {
   grid.querySelectorAll("[data-cat-open-chat]").forEach((btn) => {
     btn.addEventListener("click", () => switchTab("chat"));
   });
+  grid.querySelectorAll("[data-unload-model-name]").forEach((btn) => {
+    btn.addEventListener("click", () => unloadModelFromWork(null, btn.dataset.unloadModelName));
+  });
+}
+
+async function unloadModelFromWork(modelId, modelName) {
+  try {
+    const resp = await fetch("/api/models/unload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: modelId || null, model_name: modelName || null }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Failed to unload model");
+    showToast(isRu() ? "Модель убрана из работы" : "Model removed from active work");
+    await refreshStatus();
+    await refreshModelCatalog();
+  } catch (err) {
+    showToast(err.message || String(err));
+  }
 }
 
 function renderModelCatalog() {
@@ -2241,6 +2269,7 @@ function renderLobby(data) {
                   ? `<button class="btn primary" data-open-chat="1">${escapeHtml(t("open_chat"))}</button>`
                   : `<button class="btn secondary" data-rec-model="${escapeHtml(manifest.model_id)}">${escapeHtml(t("help_launch"))}</button>`
               }
+              <button type="button" class="btn danger-outline xs" data-lobby-unload-id="${escapeHtml(manifest.model_id)}" data-lobby-unload-name="${escapeHtml(manifest.name)}" title="${escapeHtml(isRu() ? "Убрать модель из работы" : "Remove model from active work")}">${escapeHtml(isRu() ? "Убрать" : "Remove")}</button>
             </div>
           </div>
           ${lobbySpecsRow}
@@ -2257,6 +2286,11 @@ function renderLobby(data) {
 
   list.querySelectorAll("[data-open-chat]").forEach((btn) => {
     btn.addEventListener("click", () => switchTab("chat"));
+  });
+  list.querySelectorAll("[data-lobby-unload-id]").forEach((btn) => {
+    btn.addEventListener("click", () =>
+      unloadModelFromWork(btn.dataset.lobbyUnloadId, btn.dataset.lobbyUnloadName)
+    );
   });
 
   list.querySelectorAll("[data-rec-model]").forEach((btn) => {
@@ -3695,7 +3729,7 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.0.11"}`;
+    const appVer = `v${data.version || "1.0.12"}`;
     document.getElementById("mode-badge").textContent = appVer;
     const updCur = document.getElementById("upd-current-ver");
     if (updCur) updCur.textContent = appVer;

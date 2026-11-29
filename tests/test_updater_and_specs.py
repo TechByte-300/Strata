@@ -247,3 +247,45 @@ async def test_ui_update_check_endpoint_and_search_config_enrichment():
             assert hf[0]["context_len"] == "64K"
             assert hf[0]["vram_hint"] != "—"
             assert hf[0]["params"] != "LLM"
+
+
+@pytest.mark.asyncio
+async def test_unload_model_removes_manifest_and_clears_active_model():
+    from swarm_lm.model_slice import TinyEdgeModel
+    from swarm_lm.tracker import TrackerState, create_tracker_app
+
+    tracker_state = TrackerState()
+    tracker_app = create_tracker_app(tracker_state)
+    tracker_transport = httpx.ASGITransport(app=tracker_app)
+
+    edge = TinyEdgeModel(device="cpu", tensor_dtype="float32")
+    tracker_state.manifests[edge.manifest.model_id] = edge.manifest
+
+    async with httpx.AsyncClient(transport=tracker_transport, base_url="http://tracker.local") as tracker_client:
+        ui_app = create_ui_app(
+            tracker_url="http://tracker.local",
+            mode="demo",
+            edge_model_override=edge,
+            http_client_override=tracker_client,
+        )
+        ui_transport = httpx.ASGITransport(app=ui_app)
+        async with httpx.AsyncClient(transport=ui_transport, base_url="http://ui.local") as ui_client:
+            st_before = (await ui_client.get("/api/status")).json()
+            assert st_before["active_model"] is not None
+            assert len(st_before["models"]) == 1
+
+            r = await ui_client.post(
+                "/api/models/unload",
+                json={"model_id": edge.manifest.model_id, "model_name": edge.manifest.name},
+            )
+            assert r.status_code == 200
+            body = r.json()
+            assert body["unloaded_active"] is True
+            assert edge.manifest.model_id in body["removed_model_ids"]
+            assert edge.manifest.model_id not in tracker_state.manifests
+
+            st_after = (await ui_client.get("/api/status")).json()
+            assert st_after["active_model"] is None
+            assert st_after["models"] == []
+            assert st_after["loading"]["status"] == "idle"
+

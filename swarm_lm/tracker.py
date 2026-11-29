@@ -220,6 +220,15 @@ class TrackerState:
                     counts[layer_idx] += 1
         return counts
 
+    def remove_manifest(self, model_id: str) -> bool:
+        """Remove a model manifest and detach any seeds currently serving it."""
+        removed = self.manifests.pop(model_id, None) is not None
+        self.lobby_meta.pop(model_id, None)
+        stale_seeds = [nid for nid, rec in self.seeds.items() if rec.model_id == model_id]
+        for nid in stale_seeds:
+            self.seeds.pop(nid, None)
+        return removed or bool(stale_seeds)
+
     def recommend_slice(self, req: RecommendSliceRequest) -> RecommendSliceResponse:
         manifest = self.manifests.get(req.model_id)
         if not manifest:
@@ -376,6 +385,11 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
     @app.get("/manifests")
     async def list_manifests() -> list[ModelManifest]:
         return list(tracker.manifests.values())
+
+    @app.delete("/manifests/{model_id:path}")
+    async def delete_manifest(model_id: str) -> dict[str, Any]:
+        removed = tracker.remove_manifest(model_id)
+        return {"status": "removed" if removed else "not_found", "model_id": model_id, "removed": removed}
 
     @app.post("/recommend_slice", response_model=RecommendSliceResponse)
     async def recommend_slice(req: RecommendSliceRequest) -> RecommendSliceResponse:

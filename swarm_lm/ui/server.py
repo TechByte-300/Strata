@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
 import mimetypes
@@ -608,6 +609,12 @@ class ModelLoadRequest(BaseModel):
     dtype: str | None = None
 
 
+class ModelUnloadRequest(BaseModel):
+    model_id: str | None = None
+    model_name: str | None = None
+    delete_weights: bool = False
+
+
 class WorkflowRunRequest(BaseModel):
     nodes: list[dict[str, Any]]
     edges: list[dict[str, Any]]
@@ -702,6 +709,7 @@ def create_ui_app(
     defer_model_load: bool = False,
     loading_state: dict[str, Any] | None = None,
     on_load_model: Callable[[str, str | None], Awaitable[dict[str, Any]]] | None = None,
+    on_unload_model: Callable[[str | None, str | None], Awaitable[dict[str, Any]]] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Strata Desktop")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -730,7 +738,18 @@ def create_ui_app(
         else:
             client_holder["client"].edge_model = model
 
+    def _clear_edge_model() -> None:
+        edge_holder["model"] = None
+        client_holder["client"] = None
+        gc.collect()
+        if torch.cuda.is_available():
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+
     app.state.set_edge_model = _set_edge_model
+    app.state.clear_edge_model = _clear_edge_model
 
     if edge_model_override is not None:
         _set_edge_model(edge_model_override)
@@ -1544,6 +1563,52 @@ def create_ui_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/models/unload")
+    async def api_models_unload(req: ModelUnloadRequest) -> dict[str, Any]:
+        """Remove a model from active work (unload from memory/seeds and remove from tracker lobby)."""
+        model_id = (req.model_id or "").strip() or None
+        model_name = (req.model_name or "").strip() or None
+        result: dict[str, Any] = {"status": "unloaded", "unloaded_active": False, "removed_model_ids": []}
+
+        if on_unload_model is not None:
+            result = await on_unload_model(model_id, model_name)
+        else:
+            cur_model = edge_holder["model"]
+            cur_name = cur_model.manifest.name if cur_model is not None else (model_status.get("model_name") or "")
+            cur_id = cur_model.manifest.model_id if cur_model is not None else ""
+            matches_active = (
+                (not model_id and not model_name)
+                or (bool(model_id) and cur_id == model_id)
+                or (bool(model_name) and bool(cur_name) and cur_name.lower() == model_name.lower())
+            )
+            if matches_active:
+                _clear_edge_model()
+                model_status.update(status="idle", model_name=None, progress=0, message="", error=None)
+                result["unloaded_active"] = True
+
+        # Also remove from active tracker lobby if model_id is provided (works for remote/standalone trackers too)
+        if model_id:
+            srv = _active_server()
+            if srv.get("transport") != "dht+stun":
+                try:
+                    client = _get_http()
+                    r = await client.delete(
+                        f"{srv['tracker_url']}/manifests/{quote(model_id, safe='')}",
+                        headers=_active_headers(),
+                        timeout=4.0,
+                    )
+                    if r.status_code == 200 and r.json().get("removed"):
+                        if model_id not in result.get("removed_model_ids", []):
+                            result.setdefault("removed_model_ids", []).append(model_id)
+                except Exception:
+                    pass
+
+        if req.delete_weights and model_name:
+            result["cache"] = clear_model_cache(cache_dir=cache_dir, model_name=model_name)
+
+        result["loading"] = dict(model_status)
+        return result
 
     @app.post("/api/workflows/run")
     async def api_workflows_run(req: WorkflowRunRequest) -> StreamingResponse:

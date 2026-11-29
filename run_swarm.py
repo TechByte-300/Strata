@@ -187,6 +187,70 @@ class InProcessCluster:
         self._load_task = asyncio.create_task(self._boot_real_model_and_seeds(clean_name, target_dtype))
         return dict(self.loading_state)
 
+    async def request_unload_model(
+        self,
+        model_id: str | None = None,
+        model_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Unload/remove a model from active work, stop its local seeds, and free RAM/VRAM."""
+        target_id = (model_id or "").strip() or None
+        target_name = (model_name or "").strip() or None
+
+        cur_name = (self.loading_state.get("model_name") or self.hf_model or "").strip()
+        is_active = (not target_id and not target_name) or (
+            bool(target_name and cur_name and target_name.lower() == cur_name.lower())
+        )
+
+        # Resolve model_id -> model_name via tracker if needed
+        if not is_active and target_id and self._tracker_state is not None:
+            m = self._tracker_state.manifests.get(target_id)
+            if m and cur_name and m.name.lower() == cur_name.lower():
+                is_active = True
+
+        if is_active:
+            if self._load_task is not None and not self._load_task.done():
+                self._load_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await self._load_task
+                self._load_task = None
+            await self._stop_existing_seeds()
+            self.hf_model = None
+            if self._ui_app is not None and hasattr(self._ui_app.state, "clear_edge_model"):
+                self._ui_app.state.clear_edge_model()
+            self.loading_state.update(
+                status="idle",
+                model_name=None,
+                progress=0,
+                message="",
+                error=None,
+            )
+
+        removed_ids: list[str] = []
+        if self._tracker_state is not None:
+            if target_id:
+                if self._tracker_state.remove_manifest(target_id):
+                    removed_ids.append(target_id)
+            if target_name:
+                matching = [
+                    mid
+                    for mid, mf in list(self._tracker_state.manifests.items())
+                    if mf.name.lower() == target_name.lower()
+                ]
+                for mid in matching:
+                    if self._tracker_state.remove_manifest(mid):
+                        removed_ids.append(mid)
+            if not target_id and not target_name:
+                for mid in list(self._tracker_state.manifests.keys()):
+                    if self._tracker_state.remove_manifest(mid):
+                        removed_ids.append(mid)
+
+        return {
+            "status": "unloaded",
+            "unloaded_active": is_active,
+            "removed_model_ids": removed_ids,
+            "loading": dict(self.loading_state),
+        }
+
     async def _boot_real_model_and_seeds(self, model_name: str, dtype: str) -> None:
         """Download (if not cached) and load HuggingFace edge + layer slices on demand."""
         try:
@@ -310,6 +374,7 @@ class InProcessCluster:
                 defer_model_load=True,
                 loading_state=self.loading_state,
                 on_load_model=self.request_load_model,
+                on_unload_model=self.request_unload_model,
             )
             self._ui_app = ui_app
             ui_srv = self._make_server(ui_app, self.ui_port)
@@ -367,6 +432,7 @@ class InProcessCluster:
             tensor_dtype=self.dtype,
             secret=self.secret,
             loading_state=self.loading_state,
+            on_unload_model=self.request_unload_model,
         )
         self._ui_app = ui_app
         ui_srv = self._make_server(ui_app, self.ui_port)
