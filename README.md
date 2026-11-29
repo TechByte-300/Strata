@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/strata-banner.svg" alt="Strata — Decentralized P2P LLM Inference" width="100%" />
+  <img src="assets/banner.svg" alt="Strata — Peer-to-peer LLM inference across home PCs" width="100%" />
 </p>
 
 # Strata
