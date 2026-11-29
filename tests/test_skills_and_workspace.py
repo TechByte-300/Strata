@@ -274,6 +274,12 @@ async def test_model_search_and_comfyui_workflow_execution(tmp_path: Path):
             assert m_hit["layers"] == 32
             assert m_hit["context_len"] == "32K"
 
+            # 1b. Bundled real HuggingFace org avatar serves webp cleanly
+            av = await ui_client.get("/api/models/avatar/nvidia")
+            assert av.status_code == 200
+            assert "image/webp" in av.headers.get("content-type", "")
+            assert len(av.content) > 500
+
             # 2. Run a real 4-node DAG: workspace_file + prompt -> text_combine -> llm_sampler -> output_preview
             wf_resp = await ui_client.post(
                 "/api/workflows/run",

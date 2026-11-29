@@ -675,30 +675,31 @@ document.getElementById("btn-confirm-ok").addEventListener("click", async () => 
 });
 
 // ============================================================
-// REAL OFFICIAL MODEL LOGOS (Local official brand SVGs + HF org avatars)
+// REAL OFFICIAL MODEL LOGOS (Direct from HuggingFace Organizations/Users)
 // ============================================================
 
 function getModelLogoSrc(modelName) {
-  const n = (modelName || "").toLowerCase();
-  if (n.includes("qwen")) return "/static/logos/qwen.svg";
-  if (n.includes("deepseek")) return "/static/logos/deepseek.svg";
-  if (n.includes("llama") || n.includes("meta-llama")) return "/static/logos/meta.svg";
-  if (n.includes("mistral") || n.includes("mixtral")) return "/static/logos/mistral.svg";
-  if (n.includes("gemma") || n.startsWith("google/")) return "/static/logos/gemma.svg";
-  if (n.includes("phi") || n.startsWith("microsoft/")) return "/static/logos/microsoft.svg";
-  if (n.includes("smol") || n.startsWith("huggingfacetb/")) return "/static/logos/huggingface.svg";
-  if (n.includes("flux") || n.startsWith("black-forest-labs/")) return "/static/logos/flux.svg";
-  if (n.includes("stability") || n.includes("sd-") || n.includes("sdxl")) return "/static/logos/stability.svg";
-  if (n.includes("openai") || n.includes("gpt")) return "/static/logos/openai.svg";
-  if (n.includes("claude") || n.includes("anthropic")) return "/static/logos/anthropic.svg";
-  if (n.includes("cohere") || n.includes("command-r")) return "/static/logos/cohere.svg";
+  const raw = String(modelName || "").trim();
+  if (raw.includes("/")) {
+    const owner = raw.split("/")[0].trim();
+    if (owner) return `/api/models/avatar/${encodeURIComponent(owner)}`;
+  }
+  const n = raw.toLowerCase();
+  if (n.includes("qwen")) return "/api/models/avatar/Qwen";
+  if (n.includes("deepseek")) return "/api/models/avatar/deepseek-ai";
+  if (n.includes("llama")) return "/api/models/avatar/meta-llama";
+  if (n.includes("mistral") || n.includes("mixtral")) return "/api/models/avatar/mistralai";
+  if (n.includes("gemma")) return "/api/models/avatar/google";
+  if (n.includes("phi")) return "/api/models/avatar/microsoft";
+  if (n.includes("smol")) return "/api/models/avatar/HuggingFaceTB";
+  if (n.includes("flux")) return "/api/models/avatar/black-forest-labs";
+  if (n.includes("sd") || n.includes("stable")) return "/api/models/avatar/stabilityai";
   return "/static/strata-icon.svg";
 }
 
-function getModelLogoHtml(modelName, size = 32) {
+function getModelLogoHtml(modelName, size = 38) {
   const src = getModelLogoSrc(modelName);
-  const iconSz = Math.round(size * 0.68);
-  return `<span class="model-logo-badge" style="width:${size}px;height:${size}px;" title="${escapeHtml(modelName || "Model")}"><img src="${src}" width="${iconSz}" height="${iconSz}" alt="" style="display:block;object-fit:contain;" onerror="this.onerror=null;this.src='/static/strata-icon.svg';" /></span>`;
+  return `<span class="model-logo-badge" style="width:${size}px;height:${size}px;" title="${escapeHtml(modelName || "Model")}"><img src="${src}" width="${size}" height="${size}" alt="" class="model-logo-img" loading="lazy" onerror="this.onerror=null;this.src='/static/strata-icon.svg';" /></span>`;
 }
 
 // ============================================================
@@ -1320,25 +1321,31 @@ function renderModelCardsInto(grid, list) {
       const vramTxt = m.vram_hint || "—";
       const ctxPart = m.context_len ? `${m.context_len} ctx` : "";
       const layersPart = m.layers ? `${m.layers}L` : "";
-      const archPart = m.arch ? m.arch.replace(/ForCausalLM$/i, "") : "";
+      const archPart = m.arch
+        ? m.arch
+            .replace(/ForCausalLM$/i, "")
+            .replace(/ForConditionalGeneration$/i, "")
+            .replace(/_/g, ".")
+        : "";
+      const footMeta = [layersPart, ctxPart, archPart].filter(Boolean).join(" · ") || "safetensors";
 
       const specsRow = `
         <div class="model-specs-grid mono">
           <div class="spec-pill"><span>${isRu() ? "Веса" : "Weights"}</span><strong>${escapeHtml(weightsTxt)}</strong></div>
           <div class="spec-pill"><span>${isRu() ? "Параметры" : "Params"}</span><strong>${escapeHtml(m.params || "LLM")}</strong></div>
-          <div class="spec-pill"><span>${isRu() ? "Формат" : "Format"}</span><strong>${escapeHtml(precisionTxt)} · safetensors</strong></div>
+          <div class="spec-pill"><span>${isRu() ? "Точность" : "Precision"}</span><strong>${escapeHtml(precisionTxt)}</strong></div>
           <div class="spec-pill"><span>RAM/VRAM</span><strong>${escapeHtml(vramTxt)}</strong></div>
         </div>`;
 
       return `
         <div class="skill-card">
-          <div>
+          <div style="min-width:0;">
             <div class="skill-card-top">
-              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-                ${getModelLogoHtml(m.repo, 36)}
-                <div style="min-width:0;">
-                  <div class="skill-name truncate">${escapeHtml(m.title)}</div>
-                  <div class="muted mono truncate" style="font-size:11px;">${escapeHtml(m.repo)}</div>
+              <div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1;">
+                ${getModelLogoHtml(m.repo, 38)}
+                <div style="min-width:0;flex:1;">
+                  <div class="skill-name truncate" title="${escapeHtml(m.title)}">${escapeHtml(m.title)}</div>
+                  <div class="muted mono truncate" style="font-size:11px;" title="${escapeHtml(m.repo)}">${escapeHtml(m.repo)}</div>
                 </div>
               </div>
               ${cacheBadge}
@@ -1348,7 +1355,7 @@ function renderModelCardsInto(grid, list) {
             ${tags ? `<div class="skill-tags">${tags}</div>` : ""}
           </div>
           <div class="skill-card-foot">
-            <span class="muted mono">${escapeHtml([layersPart, ctxPart, archPart].filter(Boolean).join(" · ") || "safetensors")}</span>
+            <span class="card-foot-meta muted mono" title="${escapeHtml(footMeta)}">${escapeHtml(footMeta)}</span>
             ${actionBtn}
           </div>
         </div>`;

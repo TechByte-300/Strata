@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 import torch
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -736,7 +736,7 @@ def create_ui_app(
                 }
 
         edge_m = edge_holder["model"]
-        data["version"] = "1.0.3"
+        data["version"] = "1.0.4"
         data["default_dtype"] = edge_m.tensor_dtype if edge_m is not None else tensor_dtype
         data["loading"] = dict(model_status)
         data["active_model"] = edge_m.manifest.model_dump() if edge_m is not None else None
@@ -744,6 +744,58 @@ def create_ui_app(
         data["servers"] = [_public_server_view(s) for s in servers]
         data["cwd"] = str(Path.cwd())
         return data
+
+    avatar_mem_cache: dict[str, tuple[bytes, str]] = {}
+
+    @app.get("/api/models/avatar/{owner}")
+    async def api_model_avatar(owner: str) -> Response:
+        """Serve real official organization/user avatar from local HF bundle or live HuggingFace Hub."""
+        clean_owner = re.sub(r"[^a-zA-Z0-9._-]+", "", owner.strip())
+        if not clean_owner:
+            return FileResponse(STATIC_DIR / "strata-icon.svg", media_type="image/svg+xml")
+
+        key = clean_owner.lower()
+        # 1. Check bundled real HuggingFace avatars first (instant & works offline)
+        logos_dir = STATIC_DIR / "logos"
+        for ext, mime in (("webp", "image/webp"), ("png", "image/png"), ("jpg", "image/jpeg"), ("svg", "image/svg+xml")):
+            bundled = logos_dir / f"{key}.{ext}"
+            if bundled.exists():
+                return FileResponse(bundled, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+
+        # 2. Check in-memory cache
+        if key in avatar_mem_cache:
+            raw_bytes, mime = avatar_mem_cache[key]
+            return Response(content=raw_bytes, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+
+        # 3. Fetch real avatar directly from HuggingFace API (organization -> user fallback)
+        own_client = github_http_client_override is None
+        client = github_http_client_override or httpx.AsyncClient(timeout=6.0, follow_redirects=True)
+        try:
+            avatar_url: str | None = None
+            for endpoint in (
+                f"https://huggingface.co/api/organizations/{clean_owner}/avatar",
+                f"https://huggingface.co/api/users/{clean_owner}/avatar",
+            ):
+                r = await client.get(endpoint, headers={"User-Agent": "Strata-Desktop/1.0"})
+                if r.status_code == 200:
+                    avatar_url = r.json().get("avatarUrl")
+                    if avatar_url:
+                        break
+            if avatar_url:
+                if avatar_url.startswith("/"):
+                    avatar_url = f"https://huggingface.co{avatar_url}"
+                img_resp = await client.get(avatar_url, headers={"User-Agent": "Strata-Desktop/1.0"})
+                if img_resp.status_code == 200 and img_resp.content:
+                    mime = img_resp.headers.get("content-type", "image/webp").split(";")[0].strip()
+                    avatar_mem_cache[key] = (img_resp.content, mime)
+                    return Response(content=img_resp.content, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+        except Exception:
+            pass
+        finally:
+            if own_client:
+                await client.aclose()
+
+        return FileResponse(STATIC_DIR / "strata-icon.svg", media_type="image/svg+xml")
 
     @app.get("/api/models/catalog")
     async def api_models_catalog() -> dict[str, Any]:
