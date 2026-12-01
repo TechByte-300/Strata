@@ -831,12 +831,12 @@ if __name__ == "__main__":
     import uvicorn
 
     parser = argparse.ArgumentParser(description="Run a SwarmLM v1.0 Seed Node")
-    parser.add_argument("--node-id", required=True)
+    parser.add_argument("--node-id", default=None, help="Unique node ID (auto-generated if omitted)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--advertise-url", default=None, help="Public/LAN URL advertised to tracker")
-    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--port", type=int, default=0, help="Listen port (auto-selects free port if 0/omitted)")
     parser.add_argument("--tracker", default="http://127.0.0.1:5000")
-    parser.add_argument("--layers", required=True, help="start:end (e.g. 0:10) or 'auto'")
+    parser.add_argument("--layers", default="auto", help="start:end (e.g. 0:10) or 'auto'")
     parser.add_argument("--slice-size", type=int, default=6, help="Layer count when --layers auto")
     parser.add_argument("--mode", choices=["demo", "real"], default="demo")
     parser.add_argument("--hf-model", default="HuggingFaceTB/SmolLM2-135M-Instruct")
@@ -846,6 +846,14 @@ if __name__ == "__main__":
     parser.add_argument("--power-limit", type=int, default=10)
     parser.add_argument("--secret", default=None, help="Swarm secret (prefer STRATA_SWARM_SECRET env var)")
     args = parser.parse_args()
+
+    if not args.node_id:
+        import socket as _sock
+        host_tag = (_sock.gethostname() or "seed").strip()[:16]
+        args.node_id = f"{host_tag}-{os.urandom(3).hex()}"
+    if not args.port or args.port <= 0:
+        from swarm_lm.single_instance import find_free_port
+        args.port = find_free_port(args.host, 5001)
 
     secret = args.secret or os.environ.get("STRATA_SWARM_SECRET")
     admin_token = os.environ.get("STRATA_SEED_ADMIN_TOKEN") or base64.urlsafe_b64encode(os.urandom(24)).decode("ascii")
