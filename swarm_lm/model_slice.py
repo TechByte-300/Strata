@@ -267,6 +267,7 @@ class TinyLayerSlice:
         self._kv_cache: SessionCacheManager[list[tuple[torch.Tensor, torch.Tensor] | None]] = (
             SessionCacheManager(max_sessions=max_sessions, ttl_seconds=ttl_seconds)
         )
+        self._ring_weight_cache: dict[tuple[int, str], Any] = {}
 
     def clear_session(self, session_id: str) -> None:
         self._kv_cache.pop(session_id)
@@ -293,6 +294,7 @@ class TinyLayerSlice:
             "layer_start": self.layer_start,
             "layer_end": self.layer_end,
             "hidden_size": int(self.manifest.hidden_size),
+            "fused_projections": True,
             "layers": layers_meta,
         }
 
@@ -308,7 +310,7 @@ class TinyLayerSlice:
         """Execute a single linear projection on a secret share.
 
         When `hidden.dtype == torch.int64`, performs exact wrapping modular arithmetic in Z_{2^64}
-        on CPU (zero FP16/FP32 rounding loss on any GPU/CPU). Otherwise computes in float32.
+        using pre-cached device weights (cuBLAS GPU or BLAS CPU, zero per-token weight conversion).
         """
         local_idx = layer_idx - self.layer_start
         if local_idx < 0 or local_idx >= len(self.layers):
@@ -326,14 +328,14 @@ class TinyLayerSlice:
         if mod is None:
             raise ValueError(f"Unknown TinyCausalBlock projection: {proj!r}")
         if hidden.dtype == torch.int64:
-            from swarm_lm.secret_sharing import RING_OUT_SCALE_BITS, encode_fixed_point
+            from swarm_lm.secret_sharing import prepare_ring_weight, ring_linear_forward
 
-            x_i64 = hidden.detach().to(device="cpu", dtype=torch.int64)
-            w_i64 = encode_fixed_point(mod.weight)
-            out_i64 = torch.matmul(x_i64, w_i64.T)
-            if include_bias and mod.bias is not None:
-                out_i64 = out_i64 + encode_fixed_point(mod.bias, scale_bits=RING_OUT_SCALE_BITS)
-            return out_i64
+            cache_key = (local_idx, proj)
+            cached = self._ring_weight_cache.get(cache_key)
+            if cached is None:
+                cached = prepare_ring_weight(mod.weight, mod.bias, device=self.device)
+                self._ring_weight_cache[cache_key] = cached
+            return ring_linear_forward(hidden, cached, include_bias=include_bias)
         x = hidden.to(device=self.device, dtype=torch.float32)
         bias = mod.bias.float() if (include_bias and mod.bias is not None) else None
         return F.linear(x, mod.weight.float(), bias)
@@ -358,6 +360,15 @@ class TinyLayerSlice:
         past_list = None if is_prefill else self._kv_cache.get(session_id)
         if past_list is None or len(past_list) != len(self.layers):
             past_list = [None] * len(self.layers)
+        elif start_pos >= 0:
+            # Support speculative-decoding KV rollback when rejected draft tail is overwritten at start_pos
+            trimmed: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+            for pkv in past_list:
+                if pkv is not None and pkv[0].size(2) > start_pos:
+                    trimmed.append((pkv[0][:, :, :start_pos, :], pkv[1][:, :, :start_pos, :]))
+                else:
+                    trimmed.append(pkv)
+            past_list = trimmed
 
         new_list: list[tuple[torch.Tensor, torch.Tensor] | None] = list(past_list)
         for idx in range(lo, hi):
@@ -1148,9 +1159,59 @@ class HFLayerSlice:
         self._caches: SessionCacheManager[Any] = SessionCacheManager(
             max_sessions=max_sessions, ttl_seconds=ttl_seconds
         )
+        self._ring_weight_cache: OrderedDict[tuple[int, str], Any] = OrderedDict()
+        self._ring_cache_bytes: int = 0
+        self._max_ring_cache_bytes: int = (
+            1536 * 1024 * 1024 if str(device).startswith("cuda") else 4096 * 1024 * 1024
+        )
 
     def clear_session(self, session_id: str) -> None:
         self._caches.pop(session_id)
+
+    @staticmethod
+    def _extract_weight_and_bias(mod: Any) -> tuple[torch.Tensor, torch.Tensor | None]:
+        if isinstance(mod, nn.Linear):
+            return mod.weight, mod.bias
+        if hasattr(mod, "dequantize_weight"):
+            return mod.dequantize_weight(), getattr(mod, "bias", None)
+        return mod.weight, getattr(mod, "bias", None)
+
+    @staticmethod
+    def _cached_ring_nbytes(cached: Any) -> int:
+        total = 0
+        for attr in ("w_t_f64", "w_t_i32", "bias_i64"):
+            t = getattr(cached, attr, None)
+            if isinstance(t, torch.Tensor):
+                total += t.numel() * t.element_size()
+        limbs = getattr(cached, "w_t_limbs_f64", None)
+        if limbs:
+            for t in limbs:
+                total += t.numel() * t.element_size()
+        return total
+
+    def _get_or_prepare_ring_weight(
+        self,
+        local_idx: int,
+        proj: str,
+        weight_fn: Callable[[], tuple[torch.Tensor, torch.Tensor | None]],
+    ) -> Any:
+        from swarm_lm.secret_sharing import prepare_ring_weight
+
+        key = (local_idx, proj)
+        existing = self._ring_weight_cache.get(key)
+        if existing is not None:
+            self._ring_weight_cache.move_to_end(key)
+            return existing
+
+        w_float, bias_t = weight_fn()
+        cached = prepare_ring_weight(w_float, bias_t, device=self.device)
+        nbytes = self._cached_ring_nbytes(cached)
+        while self._ring_weight_cache and (self._ring_cache_bytes + nbytes) > self._max_ring_cache_bytes:
+            _, evicted = self._ring_weight_cache.popitem(last=False)
+            self._ring_cache_bytes = max(0, self._ring_cache_bytes - self._cached_ring_nbytes(evicted))
+        self._ring_weight_cache[key] = cached
+        self._ring_cache_bytes += nbytes
+        return cached
 
     def get_layer_meta(self) -> dict[str, Any]:
         """Return lightweight public RMSNorm weights & attention config for client-side Secret Sharing."""
@@ -1159,6 +1220,7 @@ class HFLayerSlice:
             in_norm = getattr(layer, "input_layernorm", None)
             post_norm = getattr(layer, "post_attention_layernorm", None)
             attn = getattr(layer, "self_attn", None)
+            mlp = getattr(layer, "mlp", None)
             num_heads = int(getattr(attn, "num_heads", 0) or getattr(getattr(attn, "config", None), "num_attention_heads", 0) or 1)
             num_kv_heads = int(
                 getattr(attn, "num_key_value_heads", 0)
@@ -1166,12 +1228,17 @@ class HFLayerSlice:
                 or num_heads
             )
             head_dim = int(getattr(attn, "head_dim", 0) or (self.manifest.hidden_size // max(1, num_heads)))
+            gate_mod = getattr(mlp, "gate_proj", None) if mlp is not None else None
+            inter_dim = int(getattr(gate_mod, "out_features", 0) or 0)
             layers_meta.append(
                 {
                     "global_idx": self.layer_start + idx,
                     "num_heads": num_heads,
                     "num_kv_heads": num_kv_heads,
                     "head_dim": head_dim,
+                    "q_dim": num_heads * head_dim,
+                    "kv_dim": num_kv_heads * head_dim,
+                    "intermediate_size": inter_dim,
                     "in_norm_weight": in_norm.weight.detach().cpu().float().tolist() if in_norm is not None else None,
                     "in_norm_eps": float(getattr(in_norm, "variance_epsilon", getattr(in_norm, "eps", 1e-6))) if in_norm is not None else 1e-6,
                     "post_norm_weight": post_norm.weight.detach().cpu().float().tolist() if post_norm is not None else None,
@@ -1189,6 +1256,7 @@ class HFLayerSlice:
             "layer_end": self.layer_end,
             "hidden_size": int(self.manifest.hidden_size),
             "rope_theta": rope_theta,
+            "fused_projections": True,
             "layers": layers_meta,
         }
 
@@ -1201,16 +1269,64 @@ class HFLayerSlice:
         *,
         include_bias: bool = True,
     ) -> torch.Tensor:
-        """Execute a single linear projection on a secret share (compatible with FP16/FP32 and QuantizedLinear)."""
+        """Execute a single or fused linear projection on a secret share on GPU/CPU with cached ring weights."""
         local_idx = layer_idx - self.layer_start
         if local_idx < 0 or local_idx >= len(self.layers):
             raise ValueError(f"layer_idx {layer_idx} out of range [{self.layer_start}, {self.layer_end})")
         if hidden.ndim != 3 or hidden.size(1) <= 0 or hidden.size(1) > 8192:
             raise ValueError("Activation tensor dimensions exceed allowed bounds")
         layer = self.layers[local_idx]
-        x = hidden.to(device=self.device, dtype=self.param_dtype)
         attn = getattr(layer, "self_attn", None)
         mlp = getattr(layer, "mlp", None)
+
+        if proj == "qkv_fused":
+            if attn is None or not all(hasattr(attn, n) for n in ("q_proj", "k_proj", "v_proj")):
+                raise ValueError("Layer does not support qkv_fused")
+
+            def _fuse_qkv() -> tuple[torch.Tensor, torch.Tensor | None]:
+                wq, bq = self._extract_weight_and_bias(attn.q_proj)
+                wk, bk = self._extract_weight_and_bias(attn.k_proj)
+                wv, bv = self._extract_weight_and_bias(attn.v_proj)
+                wf = torch.cat([wq.float(), wk.float(), wv.float()], dim=0)
+                if bq is not None or bk is not None or bv is not None:
+                    zq = bq.float() if bq is not None else torch.zeros(wq.size(0), device=wq.device, dtype=torch.float32)
+                    zk = bk.float() if bk is not None else torch.zeros(wk.size(0), device=wk.device, dtype=torch.float32)
+                    zv = bv.float() if bv is not None else torch.zeros(wv.size(0), device=wv.device, dtype=torch.float32)
+                    return wf, torch.cat([zq, zk, zv], dim=0)
+                return wf, None
+
+            if hidden.dtype == torch.int64:
+                from swarm_lm.secret_sharing import ring_linear_forward
+
+                cached = self._get_or_prepare_ring_weight(local_idx, "qkv_fused", _fuse_qkv)
+                return ring_linear_forward(hidden, cached, include_bias=include_bias)
+            wf, bf = _fuse_qkv()
+            x = hidden.to(device=self.device, dtype=torch.float32)
+            return F.linear(x, wf.to(self.device), bf.to(self.device) if (include_bias and bf is not None) else None)
+
+        if proj == "gate_up_fused":
+            if mlp is None or not all(hasattr(mlp, n) for n in ("gate_proj", "up_proj")):
+                raise ValueError("Layer does not support gate_up_fused")
+
+            def _fuse_gate_up() -> tuple[torch.Tensor, torch.Tensor | None]:
+                wg, bg = self._extract_weight_and_bias(mlp.gate_proj)
+                wu, bu = self._extract_weight_and_bias(mlp.up_proj)
+                wf = torch.cat([wg.float(), wu.float()], dim=0)
+                if bg is not None or bu is not None:
+                    zg = bg.float() if bg is not None else torch.zeros(wg.size(0), device=wg.device, dtype=torch.float32)
+                    zu = bu.float() if bu is not None else torch.zeros(wu.size(0), device=wu.device, dtype=torch.float32)
+                    return wf, torch.cat([zg, zu], dim=0)
+                return wf, None
+
+            if hidden.dtype == torch.int64:
+                from swarm_lm.secret_sharing import ring_linear_forward
+
+                cached = self._get_or_prepare_ring_weight(local_idx, "gate_up_fused", _fuse_gate_up)
+                return ring_linear_forward(hidden, cached, include_bias=include_bias)
+            wf, bf = _fuse_gate_up()
+            x = hidden.to(device=self.device, dtype=torch.float32)
+            return F.linear(x, wf.to(self.device), bf.to(self.device) if (include_bias and bf is not None) else None)
+
         mod_map: dict[str, Any] = {}
         if attn is not None:
             for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
@@ -1224,23 +1340,14 @@ class HFLayerSlice:
         if mod is None:
             raise ValueError(f"Unknown HFLayerSlice projection: {proj!r}")
         if hidden.dtype == torch.int64:
-            from swarm_lm.secret_sharing import RING_OUT_SCALE_BITS, encode_fixed_point
+            from swarm_lm.secret_sharing import ring_linear_forward
 
-            x_i64 = hidden.detach().to(device="cpu", dtype=torch.int64)
-            if isinstance(mod, nn.Linear):
-                w_float = mod.weight
-                bias_t = mod.bias
-            elif hasattr(mod, "dequantize_weight"):
-                w_float = mod.dequantize_weight()
-                bias_t = getattr(mod, "bias", None)
-            else:
-                w_float = mod.weight
-                bias_t = getattr(mod, "bias", None)
-            w_i64 = encode_fixed_point(w_float)
-            out_i64 = torch.matmul(x_i64, w_i64.T)
-            if include_bias and bias_t is not None:
-                out_i64 = out_i64 + encode_fixed_point(bias_t, scale_bits=RING_OUT_SCALE_BITS)
-            return out_i64
+            cached = self._get_or_prepare_ring_weight(
+                local_idx,
+                proj,
+                lambda: self._extract_weight_and_bias(mod),
+            )
+            return ring_linear_forward(hidden, cached, include_bias=include_bias)
         x = hidden.to(device=self.device, dtype=torch.float32)
         if isinstance(mod, nn.Linear):
             bias = mod.bias.float() if (include_bias and mod.bias is not None) else None
@@ -1275,6 +1382,8 @@ class HFLayerSlice:
         if cache is None:
             cache = DynamicCache()
             self._caches.set(session_id, cache)
+        elif hasattr(cache, "crop") and hasattr(cache, "get_seq_length") and cache.get_seq_length() > start_pos:
+            cache.crop(start_pos)
 
         position_ids = torch.arange(start_pos, start_pos + seq_len, device=self.device).unsqueeze(0)
         position_embeddings = self.rotary_emb(x, position_ids) if self.rotary_emb is not None else None
@@ -1309,3 +1418,70 @@ class HFLayerSlice:
             out = layer(x, **kwargs)
             x = out[0] if isinstance(out, tuple) else out
         return x
+
+
+class DraftModelInterface(Protocol):
+    """Client-local 100% offline draft engine proposing candidate tokens for batched Secret Sharing verification."""
+
+    def draft(self, token_ids: list[int], max_draft_tokens: int) -> list[int]: ...
+
+
+class PromptLookupDrafter:
+    """Zero-memory (0 MB) suffix N-gram prompt-lookup drafter running locally in microseconds."""
+
+    def __init__(self, max_ngram: int = 4, min_ngram: int = 1) -> None:
+        self.max_ngram = max(1, int(max_ngram))
+        self.min_ngram = max(1, min(int(min_ngram), self.max_ngram))
+
+    def draft(self, token_ids: list[int], max_draft_tokens: int) -> list[int]:
+        k = max(0, int(max_draft_tokens))
+        n_toks = len(token_ids)
+        if k == 0 or n_toks < self.min_ngram + 1:
+            return []
+        for ng in range(min(self.max_ngram, n_toks - 1), self.min_ngram - 1, -1):
+            suffix = token_ids[n_toks - ng :]
+            # Search backwards for the most recent matching N-gram in context
+            for pos in range(n_toks - ng - 1, -1, -1):
+                if token_ids[pos : pos + ng] == suffix:
+                    end = min(n_toks, pos + ng + k)
+                    cand = list(token_ids[pos + ng : end])
+                    # Extend repetitively if pattern reaches current end
+                    while len(cand) < k and (pos + ng + len(cand)) >= n_toks:
+                        idx = pos + ng + len(cand) - n_toks
+                        if idx < len(cand):
+                            cand.append(cand[idx])
+                        else:
+                            break
+                    return cand[:k]
+        return []
+
+
+class LocalCausalDraftModel:
+    """Wraps a small client-local PyTorch / HuggingFace causal LM (e.g. 0.5B draft or TinyDemoTransformer)
+    for 100% private offline speculative token drafting."""
+
+    def __init__(self, model: nn.Module, device: str | None = None) -> None:
+        self.model = model
+        self.device = device or str(next(model.parameters()).device)
+        self.model.eval()
+
+    @torch.no_grad()
+    def draft(self, token_ids: list[int], max_draft_tokens: int) -> list[int]:
+        k = max(0, int(max_draft_tokens))
+        if k == 0 or not token_ids:
+            return []
+        cur = list(token_ids)
+        proposed: list[int] = []
+        max_ctx = int(getattr(self.model, "max_seq_len", 2048) or 2048)
+        for _ in range(k):
+            window = cur[-max_ctx:]
+            inp = torch.tensor([window], dtype=torch.long, device=self.device)
+            if hasattr(self.model, "full_forward"):
+                logits = self.model.full_forward(inp)[0, -1]
+            else:
+                out = self.model(inp)
+                logits = (out.logits if hasattr(out, "logits") else out[0])[0, -1]
+            nxt = int(torch.argmax(logits).item())
+            proposed.append(nxt)
+            cur.append(nxt)
+        return proposed

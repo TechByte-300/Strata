@@ -34,6 +34,7 @@ class SeedRegistration(BaseModel):
     power_limit_pct: int = Field(default=10, ge=5, le=100)
     vram_budget_mb: int = Field(default=2048, ge=0, le=2_000_000)
     weight_quant: str = Field(default="none", max_length=16)
+    asn: str = Field(default="", max_length=64)
     # Optional Ed25519 identity binding (prevents node_id hijacking & spoofing)
     sign_pub_b64: str | None = None
     signature_b64: str | None = None
@@ -70,6 +71,7 @@ class HopInfo(BaseModel):
     tee_enabled: bool = False
     latency_ms: float = 10.0
     weight_quant: str = "none"
+    asn: str = ""
 
 
 class SegmentPlan(BaseModel):

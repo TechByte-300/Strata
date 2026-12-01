@@ -62,6 +62,7 @@ class SeedRecord:
     power_limit_pct: int = 10
     vram_budget_mb: int = 2048
     weight_quant: str = "none"
+    asn: str = ""
     registered_at: float = field(default_factory=time.time)
     last_heartbeat: float = field(default_factory=time.time)
     tokens_processed: int = 0
@@ -367,6 +368,7 @@ class TrackerState:
                     tee_enabled=b.tee_enabled,
                     latency_ms=b.latency_ms,
                     weight_quant=b.weight_quant,
+                    asn=b.asn,
                 )
                 for b in candidates
                 if b.node_id != prim.node_id
@@ -387,6 +389,7 @@ class TrackerState:
                         tee_enabled=prim.tee_enabled,
                         latency_ms=prim.latency_ms,
                         weight_quant=prim.weight_quant,
+                        asn=prim.asn,
                     ),
                     backups=backups,
                 )
@@ -580,6 +583,7 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
             power_limit_pct=reg.power_limit_pct,
             vram_budget_mb=reg.vram_budget_mb,
             weight_quant=reg.weight_quant,
+            asn=str(reg.asn or "").strip().upper(),
             registered_at=existing.registered_at if existing else now,
             last_heartbeat=now,
             tokens_processed=tokens,
@@ -644,6 +648,33 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
     @app.post("/plan_chain", response_model=ChainResponse)
     async def plan_chain(req: ChainRequest) -> ChainResponse:
         return tracker.plan_chain(req)
+
+    @app.get("/peers", response_model=list[HopInfo])
+    async def list_peers(model_id: str | None = None, require_tee: bool = False) -> list[HopInfo]:
+        """Return full active peer catalog so clients can plan chains and secret shares locally via CSPRNG."""
+        now = time.time()
+        out: list[HopInfo] = []
+        for rec in tracker.seeds.values():
+            if not tracker.is_alive(rec, now):
+                continue
+            if model_id and rec.model_id != model_id:
+                continue
+            if require_tee and not rec.tee_enabled:
+                continue
+            out.append(
+                HopInfo(
+                    node_id=rec.node_id,
+                    url=rec.url,
+                    public_key_b64=rec.public_key_b64,
+                    layer_start=rec.layer_start,
+                    layer_end=rec.layer_end,
+                    tee_enabled=rec.tee_enabled,
+                    latency_ms=rec.latency_ms,
+                    weight_quant=rec.weight_quant,
+                    asn=rec.asn,
+                )
+            )
+        return out
 
     @app.post("/spot_check")
     async def report_spot_check(report: SpotCheckReport) -> dict[str, Any]:

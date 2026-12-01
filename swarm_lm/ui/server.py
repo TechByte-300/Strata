@@ -538,6 +538,9 @@ class ChatRequest(BaseModel):
     edge_layers: int = 2
     min_shares: int = 2
     max_shares: int | None = None
+    strict_privacy: bool = False
+    relay_privacy: bool = False
+    speculative_steps: int = 0
 
 
 class OpenAIChatRequest(BaseModel):
@@ -2334,6 +2337,9 @@ def create_ui_app(
                     edge_layers=max(1, min(8, int(req.edge_layers))),
                     min_shares=max(2, int(req.min_shares)),
                     max_shares=req.max_shares if (req.max_shares is None or req.max_shares >= 2) else None,
+                    strict_privacy=bool(req.strict_privacy),
+                    relay_privacy=bool(req.relay_privacy),
+                    speculative_steps=max(0, min(16, int(req.speculative_steps))),
                 ):
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             except Exception as exc:

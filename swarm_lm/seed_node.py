@@ -13,8 +13,10 @@ from collections import OrderedDict
 from urllib.parse import urlparse
 
 import httpx
+import struct
 import torch
-from fastapi import Depends, FastAPI, Header, HTTPException
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 
 from swarm_lm.crypto import (
     NodeKeyPair,
@@ -23,8 +25,10 @@ from swarm_lm.crypto import (
     deserialize_tensor,
     encode_return_tensor_payload,
     encrypt_tensor_for_hop,
+    pack_binary_tensor,
     peel_onion,
     serialize_tensor,
+    unpack_binary_tensor,
     wrap_return_layer,
 )
 from swarm_lm.model_slice import HFLayerSlice, TinyLayerSlice
@@ -407,6 +411,41 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
 
         runtime.check_and_record_replay(hop_layer.get("jti"), hop_layer.get("ts"))
 
+        ret_key_b64 = hop_layer.get("ret_key")
+        if not isinstance(ret_key_b64, str):
+            raise HTTPException(status_code=400, detail="Missing return encryption key")
+        ret_key = base64.b64decode(ret_key_b64, validate=True)
+
+        # Blind Guard / Onion Relay Hop: forward opaque encrypted share without seeing tensor or weights,
+        # hiding the client's IP address from the downstream compute node.
+        next_url = hop_layer.get("next_url")
+        next_envelope = hop_layer.get("next_envelope")
+        if next_url and next_envelope:
+            safe_next = await runtime.authorize_next_url(str(next_url))
+            relay_req = LinearForwardRequest(
+                layer_idx=req.layer_idx,
+                proj=req.proj,
+                include_bias=req.include_bias,
+                onion_envelope=str(next_envelope),
+                encrypted_tensor=req.encrypted_tensor,
+                tensor_dtype=req.tensor_dtype,
+            )
+            client = runtime._get_client()
+            resp = await client.post(
+                f"{safe_next}/forward_linear",
+                json=relay_req.model_dump(),
+                headers=runtime._headers(),
+            )
+            resp.raise_for_status()
+            downstream = LinearForwardResponse.model_validate(resp.json())
+            wrapped_ret = wrap_return_layer(ret_key, downstream.encrypted_tensor.encode("ascii"))
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return LinearForwardResponse(
+                encrypted_tensor=wrapped_ret,
+                tensor_dtype=downstream.tensor_dtype,
+                elapsed_ms=round(elapsed_ms, 2),
+            )
+
         try:
             t_b64, t_shape, t_dtype = decrypt_tensor_for_hop(runtime.keypair.private_key, req.encrypted_tensor)
             if len(t_shape) != 3 or t_shape[0] != 1 or not (1 <= t_shape[1] <= MAX_SEQ_LEN):
@@ -416,7 +455,7 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
                 t_b64,
                 t_shape,
                 dtype=t_dtype,
-                device="cpu" if is_ring else runtime.layer_slice.device,
+                device=runtime.layer_slice.device,
                 target_dtype=torch.int64 if is_ring else torch.float32,
             )
             out = runtime.layer_slice.forward_linear(
@@ -435,14 +474,9 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
 
         if runtime.malicious:
             if out.dtype == torch.int64:
-                out = out + torch.randint(-1_000_000_000, 1_000_000_000, out.shape, dtype=torch.int64)
+                out = out + torch.randint(-1_000_000_000, 1_000_000_000, out.shape, dtype=torch.int64, device=out.device)
             else:
                 out = out + torch.randn_like(out) * 5.0
-
-        ret_key_b64 = hop_layer.get("ret_key")
-        if not isinstance(ret_key_b64, str):
-            raise HTTPException(status_code=400, detail="Missing return encryption key")
-        ret_key = base64.b64decode(ret_key_b64, validate=True)
 
         wire_out_dtype = "int64" if out.dtype == torch.int64 else "float32"
         out_b64, out_shape, out_dtype = serialize_tensor(out, dtype=wire_out_dtype)
@@ -454,6 +488,95 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
             tensor_dtype=out_dtype,
             elapsed_ms=round(elapsed_ms, 2),
         )
+
+    @app.websocket("/ws/linear")
+    async def ws_linear(websocket: WebSocket) -> None:
+        """Persistent binary AEAD-encrypted WebSocket channel for zero-JSON/Base64 Secret Sharing."""
+        if runtime.secret:
+            hdr_sec = websocket.headers.get("x-swarm-secret") or ""
+            if not hdr_sec or not hmac.compare_digest(hdr_sec, runtime.secret):
+                await websocket.close(code=1008)
+                return
+        if runtime.offline:
+            await websocket.close(code=1013)
+            return
+
+        await websocket.accept()
+        try:
+            # 1. Handshake: client sends an onion_envelope carrying a fresh 32-byte session key (`ret_key`)
+            init_env = await websocket.receive_text()
+            hop_layer = peel_onion(runtime.keypair.private_key, init_env)
+            runtime.check_and_record_replay(hop_layer.get("jti"), hop_layer.get("ts"))
+            ret_key_b64 = hop_layer.get("ret_key")
+            if not isinstance(ret_key_b64, str):
+                await websocket.close(code=1002)
+                return
+            sess_key = base64.b64decode(ret_key_b64, validate=True)
+            if len(sess_key) != 32:
+                await websocket.close(code=1002)
+                return
+            aead = AESGCM(sess_key)
+            await websocket.send_bytes(b"OK")
+
+            expected_seq = 0
+            while True:
+                if runtime.offline:
+                    await websocket.close(code=1013)
+                    return
+                enc_frame = await websocket.receive_bytes()
+                if len(enc_frame) < 8 + 16:
+                    await websocket.close(code=1002)
+                    return
+                (seq_no,) = struct.unpack("<Q", enc_frame[:8])
+                if seq_no != expected_seq:
+                    await websocket.close(code=1002)
+                    return
+                expected_seq += 1
+
+                req_nonce = struct.pack("<IQ", 1, seq_no)
+                plain = aead.decrypt(req_nonce, enc_frame[8:], b"swarmlm-ws-v1")
+                if len(plain) < 4:
+                    await websocket.close(code=1002)
+                    return
+                layer_idx, inc_bias_u8, proj_len = struct.unpack("<HBB", plain[:4])
+                if len(plain) < 4 + proj_len + 13:
+                    await websocket.close(code=1002)
+                    return
+                proj = plain[4 : 4 + proj_len].decode("ascii")
+                share_tensor, _dt = unpack_binary_tensor(
+                    plain[4 + proj_len :],
+                    device=runtime.layer_slice.device,
+                )
+                if share_tensor.shape[0] != 1 or not (1 <= share_tensor.shape[1] <= MAX_SEQ_LEN):
+                    await websocket.close(code=1002)
+                    return
+
+                out = runtime.layer_slice.forward_linear(
+                    layer_idx=int(layer_idx),
+                    proj=proj,
+                    hidden=share_tensor,
+                    include_bias=bool(inc_bias_u8),
+                )
+                if runtime.latency_ms > 0:
+                    await asyncio.sleep(runtime.latency_ms / 1000.0)
+                if runtime.malicious:
+                    if out.dtype == torch.int64:
+                        out = out + torch.randint(
+                            -1_000_000_000, 1_000_000_000, out.shape, dtype=torch.int64, device=out.device
+                        )
+                    else:
+                        out = out + torch.randn_like(out) * 5.0
+
+                wire_dt = "int64" if out.dtype == torch.int64 else "float32"
+                out_raw = pack_binary_tensor(out, dtype=wire_dt)
+                resp_nonce = struct.pack("<IQ", 2, seq_no)
+                resp_ct = aead.encrypt(resp_nonce, out_raw, b"swarmlm-ws-v1")
+                await websocket.send_bytes(struct.pack("<Q", seq_no) + resp_ct)
+        except WebSocketDisconnect:
+            return
+        except Exception:
+            with contextlib.suppress(Exception):
+                await websocket.close(code=1011)
 
     @app.post("/forward", response_model=ForwardResponse)
     async def forward(req: OnionForwardRequest) -> ForwardResponse:

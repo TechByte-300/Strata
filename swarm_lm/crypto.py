@@ -352,3 +352,43 @@ def deserialize_tensor(
     arr = np.frombuffer(raw, dtype=np_dtype).reshape(shape).copy()
     out_dtype = target_dtype if target_dtype is not None else torch_dtype
     return torch.from_numpy(arr).to(device=device, dtype=out_dtype)
+
+
+_BIN_DTYPE_TO_CODE = {"int64": 1, "float32": 2, "float16": 3}
+_BIN_CODE_TO_DTYPE = {1: ("int64", "<i8", torch.int64), 2: ("float32", "<f4", torch.float32), 3: ("float16", "<f2", torch.float16)}
+
+
+def pack_binary_tensor(tensor: torch.Tensor, dtype: str = "int64") -> bytes:
+    """Pack a 3D tensor into raw little-endian binary bytes `[dtype_code, d0, d1, d2] + raw_buffer` (zero base64/JSON)."""
+    if tensor.ndim != 3:
+        raise ValueError(f"Binary tensor frame expects 3D tensor, got {tensor.ndim}D")
+    code = _BIN_DTYPE_TO_CODE.get(dtype)
+    if code is None:
+        raise ValueError(f"Unsupported binary frame dtype: {dtype}")
+    d0, d1, d2 = int(tensor.shape[0]), int(tensor.shape[1]), int(tensor.shape[2])
+    _validate_tensor_shape([d0, d1, d2])
+    if dtype == "int64":
+        raw = tensor.detach().to(device="cpu", dtype=torch.int64).contiguous().numpy().astype("<i8", copy=False).tobytes()
+    elif dtype == "float32":
+        raw = tensor.detach().to(device="cpu", dtype=torch.float32).contiguous().numpy().astype("<f4", copy=False).tobytes()
+    else:
+        raw = tensor.detach().to(device="cpu", dtype=torch.float16).contiguous().numpy().astype("<f2", copy=False).tobytes()
+    return struct.pack("<BIII", code, d0, d1, d2) + raw
+
+
+def unpack_binary_tensor(buf: bytes, device: str | torch.device = "cpu") -> tuple[torch.Tensor, str]:
+    """Unpack raw binary tensor frame produced by `pack_binary_tensor` directly onto `device`."""
+    if len(buf) < 13:
+        raise ValueError("Truncated binary tensor header")
+    code, d0, d1, d2 = struct.unpack("<BIII", buf[:13])
+    info = _BIN_CODE_TO_DTYPE.get(code)
+    if info is None:
+        raise ValueError(f"Unknown binary tensor dtype code: {code}")
+    dtype_name, np_dt, torch_dt = info
+    num_elems = _validate_tensor_shape([d0, d1, d2])
+    expected = num_elems * np.dtype(np_dt).itemsize
+    payload = buf[13:]
+    if len(payload) != expected:
+        raise ValueError(f"Binary tensor payload mismatch: expected {expected}, got {len(payload)}")
+    arr = np.frombuffer(payload, dtype=np_dt).reshape((d0, d1, d2)).copy()
+    return torch.from_numpy(arr).to(device=device, dtype=torch_dt), dtype_name

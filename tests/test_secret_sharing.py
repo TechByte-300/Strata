@@ -307,3 +307,210 @@ async def test_tracker_anti_sybil_per_subnet_registration_cap():
             else:
                 assert r.status_code == 429
                 assert "Anti-Sybil" in r.json()["detail"]
+
+
+def test_gpu_ring_linear_forward_bit_exact_and_cached():
+    """`ring_linear_forward` is bit-for-bit identical (`torch.equal`) to Z_{2^64} int64 matmul and caches weights once."""
+    from swarm_lm.secret_sharing import prepare_ring_weight, ring_linear_forward
+
+    torch.manual_seed(123)
+    x = torch.randn(1, 7, 128, dtype=torch.float32)
+    shares = split_secret_shares_ring(x, 4)
+
+    # 1. Standard weight scale (fast single batched float64 GEMM path)
+    w = torch.randn(256, 128, dtype=torch.float32) * 0.08
+    b = torch.randn(256, dtype=torch.float32) * 0.03
+    w_i64 = encode_fixed_point(w)
+    b_i64 = encode_fixed_point(b, scale_bits=RING_OUT_SCALE_BITS)
+    cached = prepare_ring_weight(w, b, device="cpu")
+    assert cached.single_limb_ok is True
+
+    for idx, s in enumerate(shares):
+        inc_b = idx == 0
+        ref = torch.matmul(s, w_i64.T) + (b_i64 if inc_b else 0)
+        got = ring_linear_forward(s, cached, include_bias=inc_b)
+        assert torch.equal(got, ref), "Fast limb GEMM must match Z_{2^64} int64 matmul bit-for-bit!"
+
+    # 2. Extreme outlier weights forcing multi-limb fallback path -> still bit-for-bit identical!
+    w_huge = torch.randn(64, 128, dtype=torch.float32) * 5000.0
+    w_huge_i64 = encode_fixed_point(w_huge)
+    cached_huge = prepare_ring_weight(w_huge, None, device="cpu")
+    assert cached_huge.single_limb_ok is False
+    ref_h = torch.matmul(shares[0], w_huge_i64.T)
+    got_h = ring_linear_forward(shares[0], cached_huge, include_bias=False)
+    assert torch.equal(got_h, ref_h)
+
+    # 3. Verify TinyLayerSlice caches encoded weights on first call instead of reconverting per token
+    sl = TinyLayerSlice(0, 2, device="cpu", seed=42)
+    assert len(sl._ring_weight_cache) == 0
+    out1 = sl.forward_linear(0, "qkv", shares[0], include_bias=True)
+    assert (0, "qkv") in sl._ring_weight_cache
+    cached_obj_id = id(sl._ring_weight_cache[(0, "qkv")])
+    out2 = sl.forward_linear(0, "qkv", shares[0], include_bias=True)
+    assert id(sl._ring_weight_cache[(0, "qkv")]) == cached_obj_id
+    assert torch.equal(out1, out2)
+
+
+def test_anti_sybil_asn_diversity_blocks_multi_subnet_cloud_farm():
+    """A Sybil farm across 5 different /24 subnets of the SAME cloud provider (ASN) gets at most 1 share."""
+    class _AsnPeer:
+        def __init__(self, nid: str, url: str, asn: str) -> None:
+            self.node_id = nid
+            self.url = url
+            self.asn = asn
+
+    # Attacker rents 5 VPS nodes in 5 distinct /24 subnets, all on AS24940
+    cloud_farm = [_AsnPeer(f"vps-{i}", f"http://198.{50 + i}.100.10:5001", "AS24940") for i in range(5)]
+    honest = [
+        _AsnPeer("isp-de", "http://203.0.113.7:5001", "AS3320"),
+        _AsnPeer("isp-fi", "http://192.0.2.9:5001", "AS790"),
+    ]
+    picked = select_diverse_peers(cloud_farm + honest, 4, strict_subnet_diversity=True)
+    assert len(picked) == 3
+    asns = {p.asn for p in picked}
+    assert asns == {"AS24940", "AS3320", "AS790"}
+
+
+@pytest.mark.asyncio
+async def test_strict_privacy_blocks_silent_plaintext_fallback():
+    """With `strict_privacy=True`, client refuses to fall back to 1-peer plaintext when < min_shares peers exist."""
+    _tracker, _runtimes, swarm_client, http_client = await _build_replicated_swarm(replicas_per_segment=1)
+    try:
+        with pytest.raises(RuntimeError, match="Strict privacy violation blocked"):
+            async for _ in swarm_client.generate_stream(
+                prompt="Top secret",
+                max_new_tokens=2,
+                secret_sharing=True,
+                secret_sharing_mode="full",
+                min_shares=2,
+                strict_privacy=True,
+            ):
+                pass
+    finally:
+        await http_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_full_secret_sharing_with_blind_relay_and_speculative_decoding():
+    """Full Secret Sharing across ALL layers + blind Guard Relay + local Speculative Decoding:
+    1) Produces 100% identical tokens to local monolithic model (zero middle-layer leakage, zero accuracy loss).
+    2) Drastically reduces swarm forward passes per generated token via batched verification."""
+    from swarm_lm.model_slice import LocalCausalDraftModel
+
+    _tracker, _runtimes, swarm_client, http_client = await _build_replicated_swarm(replicas_per_segment=4)
+    try:
+        prompt = "Full MPC + Speculative speedup"
+        base = TinyDemoTransformer(seed=42)
+        toks = swarm_client.edge_model.encode(prompt)
+        gt_tokens: list[int] = []
+        cur_toks = list(toks)
+        for _ in range(10):
+            logits = base.full_forward(torch.tensor([cur_toks], dtype=torch.long))[0, -1]
+            nxt = int(torch.argmax(logits).item())
+            gt_tokens.append(nxt)
+            cur_toks.append(nxt)
+
+        # Local draft model (even when partially mismatched on some steps, verification is 100% lossless!)
+        drafter = LocalCausalDraftModel(TinyDemoTransformer(seed=42))
+
+        ss_tokens: list[int] = []
+        spec_events: list[dict] = []
+        ss_step_events: list[dict] = []
+        async for ev in swarm_client.generate_stream(
+            prompt=prompt,
+            max_new_tokens=10,
+            temperature=0.0,
+            repetition_penalty=1.0,
+            spot_check_rate=0.0,
+            secret_sharing=True,
+            secret_sharing_mode="full",
+            min_shares=3,
+            max_shares=4,
+            strict_privacy=True,
+            relay_privacy=True,
+            draft_model=drafter,
+            speculative_steps=4,
+        ):
+            if ev["event"] == "token":
+                ss_tokens.append(ev["token_id"])
+            elif ev["event"] == "speculative_step":
+                spec_events.append(ev)
+            elif ev["event"] == "secret_shares_step":
+                ss_step_events.append(ev)
+
+        assert ss_tokens == gt_tokens, f"Speculative Full-SS mismatch: {ss_tokens} != {gt_tokens}"
+        assert all(ev["fast_middle_hops"] == 0 for ev in ss_step_events), "All middle layers must be secret-shared!"
+        assert all(ev["shares_min"] >= 3 for ev in ss_step_events)
+        assert sum(ev["accepted"] for ev in spec_events) >= 6
+        # 10 tokens generated in <= 4 swarm passes (1 prefill + <= 3 speculative batch passes) instead of 10!
+        assert len(ss_step_events) <= 4
+
+        # Also verify imperfect draft model (different random seed -> frequent rejections) STILL produces 100% exact tokens!
+        imperfect_drafter = LocalCausalDraftModel(TinyDemoTransformer(seed=999))
+        ss_tokens_imp: list[int] = []
+        async for ev in swarm_client.generate_stream(
+            prompt=prompt,
+            max_new_tokens=6,
+            temperature=0.0,
+            repetition_penalty=1.0,
+            spot_check_rate=0.0,
+            secret_sharing=True,
+            secret_sharing_mode="full",
+            min_shares=2,
+            strict_privacy=True,
+            draft_model=imperfect_drafter,
+            speculative_steps=3,
+        ):
+            if ev["event"] == "token":
+                ss_tokens_imp.append(ev["token_id"])
+        assert ss_tokens_imp == gt_tokens[:6]
+    finally:
+        await http_client.aclose()
+
+
+def test_binary_ws_linear_channel_end_to_end():
+    """Persistent binary AEAD WebSocket `/ws/linear` computes exact int64 shares without JSON or Base64."""
+    import struct
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from fastapi.testclient import TestClient
+    from swarm_lm.crypto import pack_binary_tensor, unpack_binary_tensor, wrap_onion_with_keys
+
+    sl = TinyLayerSlice(0, 2, device="cpu", seed=42)
+    rt = SeedRuntime(
+        node_id="ws-seed",
+        url="http://ws-seed.local:5200",
+        tracker_url="http://tracker.local:5000",
+        layer_slice=sl,
+        latency_ms=0.0,
+        secret="room-key",
+    )
+    app = create_seed_app(rt, enable_background_hb=False)
+    x = torch.randn(1, 4, 128, dtype=torch.float32)
+    shares = split_secret_shares_ring(x, 2)
+
+    with TestClient(app) as tc:
+        envelope, ret_keys = wrap_onion_with_keys([(rt.url, rt.keypair.public_key_b64)])
+        aead = AESGCM(ret_keys[0])
+        with tc.websocket_connect("/ws/linear", headers={"X-Swarm-Secret": "room-key"}) as ws:
+            ws.send_text(envelope)
+            assert ws.receive_bytes() == b"OK"
+
+            outs = []
+            for seq_no, sh in enumerate(shares):
+                proj_b = b"qkv"
+                hdr = struct.pack("<HBB", 0, 1 if seq_no == 0 else 0, len(proj_b))
+                plain = hdr + proj_b + pack_binary_tensor(sh, dtype="int64")
+                ct = aead.encrypt(struct.pack("<IQ", 1, seq_no), plain, b"swarmlm-ws-v1")
+                ws.send_bytes(struct.pack("<Q", seq_no) + ct)
+
+                raw_resp = ws.receive_bytes()
+                (r_seq,) = struct.unpack("<Q", raw_resp[:8])
+                assert r_seq == seq_no
+                out_plain = aead.decrypt(struct.pack("<IQ", 2, seq_no), raw_resp[8:], b"swarmlm-ws-v1")
+                out_t, dt = unpack_binary_tensor(out_plain, device="cpu")
+                assert dt == "int64"
+                outs.append(out_t)
+
+    rec = reconstruct_shares_ring(outs)
+    expected = sl.forward_linear(0, "qkv", x, include_bias=True)
+    assert torch.allclose(rec, expected, atol=5e-4)
