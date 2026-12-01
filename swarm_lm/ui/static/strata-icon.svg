@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 148 148" width="512" height="512" role="img" aria-label="Strata">
-  <rect width="148" height="148" rx="18" fill="#161412"/>
+  <rect width="148" height="148" rx="22" fill="#191817"/>
   <g transform="translate(14,14)">
-    <path d="M0 0H44V9H9V19.5H44V48H0V39H35V28.5H0Z" fill="#F3EFE6"/>
-    <path d="M50 0H120V9H71V64H62V9H50Z" fill="#F3EFE6"/>
-    <path d="M77 15H120V43.5H109.5L120 64H110L99.5 43.5H86V64H77Z M86 24H111V34.5H86Z" fill="#E05A3A" fill-rule="evenodd"/>
-    <path d="M11 54H45L56 65V120H47V101.5H9V120H0V65Z M15 63H41L47 69V92.5H9V69Z" fill="#F3EFE6" fill-rule="evenodd"/>
-    <path d="M62 70H120V79H82V120H73V79H62Z" fill="#F3EFE6"/>
-    <path d="M94.5 85H113.5L120 91.5V120H112V110H96V120H88V91.5Z M98 93H110L112 95V102H96V95Z" fill="#E05A3A" fill-rule="evenodd"/>
+    <path d="M0 0H44V10H10V19H44V48H0V38H34V29H0Z" fill="#F0EBE3"/>
+    <path d="M50 0H120V10H72V64H61V10H50Z" fill="#F0EBE3"/>
+    <path d="M77 15H120V44H109L120 64H109L99 44H87V64H77Z M87 24H110V34H87Z" fill="#DC6A4B" fill-rule="evenodd"/>
+    <path d="M11 54H45L56 65V120H46V101H10V120H0V65Z M15 64H41L46 69V91H10V69Z" fill="#F0EBE3" fill-rule="evenodd"/>
+    <path d="M62 70H120V80H83V120H72V80H62Z" fill="#F0EBE3"/>
+    <path d="M94 85H114L120 91V120H111V110H97V120H88V91Z M98 94H110L111 96V102H97V96Z" fill="#DC6A4B" fill-rule="evenodd"/>
   </g>
 </svg>

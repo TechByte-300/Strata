@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-01
+
+### UI & Desktop Polish
+- **Soft Warm Graphite UI Redesign** (`swarm_lm/ui/static/style.css`, `swarm_lm/ui/static/workflow.js`, `swarm_lm/desktop.py`):
+  - Replaced harsh near-black surfaces and opaque wireframe borders with lifted warm graphite tones (`#191817` / `#1d1c1a` / `#22201e`), translucent hairline dividers, and a calmer muted clay accent (`#d46b4e`).
+  - Redesigned top network tabs into clean pill tabs, softened sidebar containers, cards, modals, chat bubbles, floating composer, and workflow graph nodes with larger organic border radii and smooth transitions.
+- **Crisp Pixel-Aligned Taskbar & App Icon** (`swarm_lm/ui/static/strata-icon.ico`, `strata-icon.png`, `strata-icon.svg`, `swarm_lm/desktop.py`):
+  - Regenerated multi-resolution Windows `.ico` containing all native DPI sizes (`16, 20, 24, 32, 40, 48, 64, 96, 128` as uncompressed 32-bit BGRA DIB + `256` PNG) with pixel-grid stem snapping for small taskbar sizes.
+  - Updated `_apply_windows_window_icon()` to query exact DPI-aware system icon metrics (`GetDpiForWindow` / `GetSystemMetricsForDpi`) so Windows renders the native icon frame without blurry downscaling.
+
 ## [1.1.2] - 2026-12-01
 
 ### Performance & GPU Acceleration

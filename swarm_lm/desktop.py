@@ -33,6 +33,10 @@ def _apply_windows_window_icon(title: str, icon_path: Path) -> None:
         IMAGE_ICON = 1
         LR_LOADFROMFILE = 0x0010
         WM_SETICON = 0x0080
+        SM_CXICON = 11
+        SM_CYICON = 12
+        SM_CXSMICON = 49
+        SM_CYSMICON = 50
 
         hwnd = 0
         for _ in range(25):
@@ -43,8 +47,42 @@ def _apply_windows_window_icon(title: str, icon_path: Path) -> None:
         if not hwnd:
             return
 
-        hicon_small = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
-        hicon_big = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+        # Query exact DPI-aware taskbar (big) and titlebar (small) icon dimensions
+        # so Windows picks the native frame from the multi-size .ico without blurry scaling.
+        dpi = 96
+        try:
+            get_dpi = getattr(user32, "GetDpiForWindow", None)
+            if get_dpi:
+                d = int(get_dpi(hwnd))
+                if d >= 96:
+                    dpi = d
+        except Exception:
+            pass
+
+        def _metric(idx: int, fallback: int) -> int:
+            try:
+                fn = getattr(user32, "GetSystemMetricsForDpi", None)
+                if fn:
+                    v = int(fn(idx, dpi))
+                    if v > 0:
+                        return v
+            except Exception:
+                pass
+            try:
+                v = int(user32.GetSystemMetrics(idx))
+                if v > 0:
+                    return v
+            except Exception:
+                pass
+            return fallback
+
+        sm_w = _metric(SM_CXSMICON, 16)
+        sm_h = _metric(SM_CYSMICON, 16)
+        big_w = _metric(SM_CXICON, 32)
+        big_h = _metric(SM_CYICON, 32)
+
+        hicon_small = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE)
+        hicon_big = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, big_w, big_h, LR_LOADFROMFILE)
         if hicon_small:
             user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
         if hicon_big:
@@ -109,7 +147,7 @@ def launch_desktop_window(
             width=width,
             height=height,
             min_size=(960, 640),
-            background_color="#12100E",
+            background_color="#191817",
         )
 
         def _on_shown() -> None:

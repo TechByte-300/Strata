@@ -3,23 +3,23 @@
   const WF_STORAGE_KEY = "strata_workflow_graph_v1";
 
   const PORT_COLORS = {
-    text: "#F3EFE6",
-    prompt: "#F3EFE6",
-    a: "#F3EFE6",
-    b: "#F3EFE6",
-    conditioning: "#E5A94C",
-    model: "#E05A3A",
-    checkpoint: "#E05A3A",
-    positive: "#52B788",
-    negative: "#DF5D5D",
-    image_b64: "#60A5FA",
+    text: "#ECE7DF",
+    prompt: "#ECE7DF",
+    a: "#ECE7DF",
+    b: "#ECE7DF",
+    conditioning: "#DEB064",
+    model: "#D46B4E",
+    checkpoint: "#D46B4E",
+    positive: "#63B88E",
+    negative: "#D97373",
+    image_b64: "#7BAFD4",
   };
 
   const NODE_SPECS = {
     prompt: {
       group: "LLM & Dev",
       title: "Prompt / Text",
-      color: "#F3EFE6",
+      color: "#ECE7DF",
       inputs: [],
       outputs: [{ name: "text", label: "TEXT" }],
       defaults: { text: "Explain how P2P layer sharding keeps prompts private." },
@@ -27,7 +27,7 @@
     workspace_file: {
       group: "LLM & Dev",
       title: "Workspace File",
-      color: "#E5A94C",
+      color: "#DEB064",
       inputs: [],
       outputs: [{ name: "text", label: "CODE" }],
       defaults: { rel_path: "README.md" },
@@ -35,7 +35,7 @@
     github_skill: {
       group: "LLM & Dev",
       title: "GitHub Skill (SKILL.md)",
-      color: "#E5A94C",
+      color: "#DEB064",
       inputs: [],
       outputs: [{ name: "conditioning", label: "SKILL" }],
       defaults: { skill_id: "" },
@@ -43,7 +43,7 @@
     text_combine: {
       group: "LLM & Dev",
       title: "Text Combiner",
-      color: "#C9C0B3",
+      color: "#BFB7AC",
       inputs: [
         { name: "a", label: "TEXT A" },
         { name: "b", label: "TEXT B" },
@@ -54,7 +54,7 @@
     llm_sampler: {
       group: "LLM & Dev",
       title: "Swarm LLM Sampler",
-      color: "#E05A3A",
+      color: "#D46B4E",
       inputs: [
         { name: "prompt", label: "PROMPT" },
         { name: "conditioning", label: "SYSTEM / SKILL" },
@@ -65,7 +65,7 @@
     output_preview: {
       group: "LLM & Dev",
       title: "Output Preview",
-      color: "#52B788",
+      color: "#63B88E",
       inputs: [{ name: "text", label: "TEXT" }],
       outputs: [],
       defaults: {},
@@ -73,7 +73,7 @@
     save_file: {
       group: "LLM & Dev",
       title: "Save to Workspace",
-      color: "#52B788",
+      color: "#63B88E",
       inputs: [{ name: "text", label: "TEXT" }],
       outputs: [],
       defaults: { rel_path: "output.md" },
@@ -81,7 +81,7 @@
     checkpoint_loader: {
       group: "Image / Diffusion",
       title: "Load Checkpoint",
-      color: "#E05A3A",
+      color: "#D46B4E",
       inputs: [],
       outputs: [{ name: "checkpoint", label: "MODEL" }],
       defaults: { repo: "stabilityai/sd-turbo" },
@@ -89,7 +89,7 @@
     clip_encode: {
       group: "Image / Diffusion",
       title: "CLIP Text Encode",
-      color: "#E5A94C",
+      color: "#DEB064",
       inputs: [],
       outputs: [
         { name: "positive", label: "POSITIVE" },
@@ -103,7 +103,7 @@
     image_ksampler: {
       group: "Image / Diffusion",
       title: "KSampler (Diffusion)",
-      color: "#E05A3A",
+      color: "#D46B4E",
       inputs: [
         { name: "checkpoint", label: "MODEL" },
         { name: "positive", label: "POSITIVE" },
@@ -115,7 +115,7 @@
     image_preview: {
       group: "Image / Diffusion",
       title: "Image Preview",
-      color: "#60A5FA",
+      color: "#7BAFD4",
       inputs: [{ name: "image_b64", label: "IMAGE" }],
       outputs: [],
       defaults: {},
@@ -274,13 +274,13 @@
       const p1 = getSocketCenter(edge.from_node, "out", edge.from_port);
       const p2 = getSocketCenter(edge.to_node, "in", edge.to_port);
       if (!p1 || !p2) continue;
-      const color = PORT_COLORS[edge.from_port] || "#E05A3A";
+      const color = PORT_COLORS[edge.from_port] || "#D46B4E";
       paths.push(
-        `<path class="wf-edge-path" data-edge-id="${escapeHtml(edge.id)}" d="${bezierD(p1.x, p1.y, p2.x, p2.y)}" stroke="${color}" opacity="0.82"><title>Click to disconnect</title></path>`
+        `<path class="wf-edge-path" data-edge-id="${escapeHtml(edge.id)}" d="${bezierD(p1.x, p1.y, p2.x, p2.y)}" stroke="${color}" opacity="0.78"><title>Click to disconnect</title></path>`
       );
     }
     if (pendingWire) {
-      const color = PORT_COLORS[pendingWire.from_port] || "#E05A3A";
+      const color = PORT_COLORS[pendingWire.from_port] || "#D46B4E";
       paths.push(
         `<path d="${bezierD(pendingWire.x1, pendingWire.y1, pendingWire.x2, pendingWire.y2)}" fill="none" stroke="${color}" stroke-width="2.5" stroke-dasharray="6 4" />`
       );
@@ -367,18 +367,18 @@
   function renderNodes() {
     nodesLayer.innerHTML = wf.nodes
       .map((node) => {
-        const spec = NODE_SPECS[node.type] || { title: String(node.type || "Node"), color: "#E05A3A", inputs: [], outputs: [] };
+        const spec = NODE_SPECS[node.type] || { title: String(node.type || "Node"), color: "#D46B4E", inputs: [], outputs: [] };
         const rt = nodeRuntimeState[node.id] || {};
         const statusCls = VALID_STATUS_CLS.has(rt.status || "") ? (rt.status || "") : "";
         const safeX = Number.isFinite(Number(node.x)) ? Math.round(Number(node.x)) : 0;
         const safeY = Number.isFinite(Number(node.y)) ? Math.round(Number(node.y)) : 0;
-        const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(spec.color || "") ? spec.color : "#E05A3A";
+        const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(spec.color || "") ? spec.color : "#D46B4E";
 
         const inHtml = (spec.inputs || [])
           .map(
             (p) => `
             <div class="wf-port-row in">
-              <span class="wf-socket" data-node-id="${escapeHtml(node.id)}" data-dir="in" data-port="${escapeHtml(p.name)}" style="background:${PORT_COLORS[p.name] || "#F3EFE6"}" title="${escapeHtml(p.label)}"></span>
+              <span class="wf-socket" data-node-id="${escapeHtml(node.id)}" data-dir="in" data-port="${escapeHtml(p.name)}" style="background:${PORT_COLORS[p.name] || "#ECE7DF"}" title="${escapeHtml(p.label)}"></span>
               <span>${escapeHtml(p.label)}</span>
             </div>`
           )
@@ -389,7 +389,7 @@
             (p) => `
             <div class="wf-port-row out">
               <span>${escapeHtml(p.label)}</span>
-              <span class="wf-socket" data-node-id="${escapeHtml(node.id)}" data-dir="out" data-port="${escapeHtml(p.name)}" style="background:${PORT_COLORS[p.name] || "#E05A3A"}" title="${escapeHtml(p.label)}"></span>
+              <span class="wf-socket" data-node-id="${escapeHtml(node.id)}" data-dir="out" data-port="${escapeHtml(p.name)}" style="background:${PORT_COLORS[p.name] || "#D46B4E"}" title="${escapeHtml(p.label)}"></span>
             </div>`
           )
           .join("");
