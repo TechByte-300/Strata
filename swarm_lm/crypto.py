@@ -60,6 +60,36 @@ class SigningKeyPair:
         priv = Ed25519PrivateKey.generate()
         return cls(private_key=priv, public_key=priv.public_key())
 
+    @classmethod
+    def load_or_create(cls, key_path: str | os.PathLike[str]) -> SigningKeyPair:
+        """Load a persistent Ed25519 identity keypair from disk or generate and save a new one."""
+        from pathlib import Path
+
+        path = Path(key_path)
+        if path.exists():
+            try:
+                raw = path.read_bytes()
+                if len(raw) == 32:
+                    priv = Ed25519PrivateKey.from_private_bytes(raw)
+                    return cls(private_key=priv, public_key=priv.public_key())
+            except Exception:
+                pass
+
+        kp = cls.generate()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            raw_priv = kp.private_key.private_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PrivateFormat.Raw,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+            path.write_bytes(raw_priv)
+            if os.name != "nt":
+                os.chmod(path, 0o600)
+        except Exception:
+            pass
+        return kp
+
     @property
     def public_key_b64(self) -> str:
         raw = self.public_key.public_bytes(

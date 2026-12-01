@@ -18,6 +18,7 @@ from typing import Any
 import torch
 import uvicorn
 
+from swarm_lm.crypto import SigningKeyPair
 from swarm_lm.model_slice import (
     HFEdgeModel,
     HFLayerSlice,
@@ -385,6 +386,12 @@ class InProcessCluster:
                     log_cb=self._append_load_log,
                     weight_quant=self.weight_quant,
                 )
+                safe_nid = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in node_id)
+                key_path = Path.home() / ".strata" / "node_keys" / f"{safe_nid}.ed25519"
+                node_sign_kp = SigningKeyPair.load_or_create(key_path)
+                if self._tracker_state is not None and self._tracker_state.db is not None:
+                    # Migrate legacy ephemeral key in local tracker DB so restarts never hit 403
+                    self._tracker_state.db.rebind_local_key(node_id, node_sign_kp.public_key_b64)
                 rt = SeedRuntime(
                     node_id=node_id,
                     url=f"http://127.0.0.1:{port}",
@@ -394,6 +401,7 @@ class InProcessCluster:
                     tee_enabled=tee,
                     secret=self.secret,
                     admin_token=self.seed_admin_token,
+                    sign_keypair=node_sign_kp,
                 )
                 seed_srv = self._make_server(create_seed_app(rt), port)
                 self._servers.append(seed_srv)
@@ -491,6 +499,11 @@ class InProcessCluster:
             self._used_ports.add(port)
 
             layer_slice = TinyLayerSlice(start_l, end_l, device="cpu")
+            safe_nid = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in node_id)
+            key_path = Path.home() / ".strata" / "node_keys" / f"{safe_nid}.ed25519"
+            node_sign_kp = SigningKeyPair.load_or_create(key_path)
+            if self._tracker_state is not None and self._tracker_state.db is not None:
+                self._tracker_state.db.rebind_local_key(node_id, node_sign_kp.public_key_b64)
             rt = SeedRuntime(
                 node_id=node_id,
                 url=f"http://127.0.0.1:{port}",
@@ -500,6 +513,7 @@ class InProcessCluster:
                 tee_enabled=tee,
                 secret=self.secret,
                 admin_token=self.seed_admin_token,
+                sign_keypair=node_sign_kp,
             )
             seed_srv = self._make_server(create_seed_app(rt), port)
             self._servers.append(seed_srv)

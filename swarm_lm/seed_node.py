@@ -184,6 +184,7 @@ class SeedRuntime:
         admin_token: str | None = None,
         allow_chaos_admin: bool = False,
         allow_private_relay: bool = False,
+        sign_keypair: SigningKeyPair | None = None,
         max_batch_size: int = 8,
         batch_window_ms: float = 4.0,
     ) -> None:
@@ -206,7 +207,7 @@ class SeedRuntime:
             batch_window_ms=batch_window_ms,
         )
         self.keypair = NodeKeyPair.generate()
-        self.sign_keypair = SigningKeyPair.generate()
+        self.sign_keypair = sign_keypair or SigningKeyPair.generate()
         self.tokens_since_hb = 0
         self.total_tokens = 0
         self.offline = False
@@ -337,11 +338,12 @@ class SeedRuntime:
             timestamp=now,
         )
         reg.signature_b64 = self.sign_keypair.sign_obj(_reg_sign_payload(reg))
-        await client.post(
+        r = await client.post(
             f"{self.tracker_url}/register_seed",
             json=reg.model_dump(),
             headers=self._headers(),
         )
+        r.raise_for_status()
 
     async def send_heartbeat(self) -> None:
         if self.offline:
@@ -883,6 +885,10 @@ if __name__ == "__main__":
     else:
         layer_slice = TinyLayerSlice(layer_start, layer_end, device="cpu")
 
+    from pathlib import Path as _KeyPath
+
+    safe_nid = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in str(args.node_id))
+    cli_sign_kp = SigningKeyPair.load_or_create(_KeyPath.home() / ".strata" / "node_keys" / f"{safe_nid}.ed25519")
     adv_url = args.advertise_url or f"http://{args.host}:{args.port}"
     rt = SeedRuntime(
         node_id=args.node_id,
@@ -895,5 +901,6 @@ if __name__ == "__main__":
         power_limit_pct=args.power_limit,
         secret=secret,
         admin_token=admin_token,
+        sign_keypair=cli_sign_kp,
     )
     uvicorn.run(create_seed_app(rt), host=args.host, port=args.port, log_level="warning")

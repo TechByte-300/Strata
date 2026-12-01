@@ -148,6 +148,15 @@ class TrackerDB:
             )
             self._conn.commit()
 
+    def rebind_local_key(self, node_id: str, new_sign_pub_b64: str) -> None:
+        """Migrate an orphaned local-cluster node_id in SQLite to its newly persisted Ed25519 keypair."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE seed_ledger SET sign_pub_b64 = ? WHERE node_id = ? AND banned = 0",
+                (new_sign_pub_b64, node_id),
+            )
+            self._conn.commit()
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
