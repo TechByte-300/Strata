@@ -1382,20 +1382,27 @@ class HFLayerSlice:
         if cache is None:
             cache = DynamicCache()
             self._caches.set(session_id, cache)
-        elif hasattr(cache, "crop") and hasattr(cache, "get_seq_length") and cache.get_seq_length() > start_pos:
-            cache.crop(start_pos)
+        elif hasattr(cache, "get_seq_length"):
+            cur_kv_len = int(cache.get_seq_length())
+            if cur_kv_len > start_pos and hasattr(cache, "crop"):
+                to_remove = cur_kv_len - start_pos
+                try:
+                    cache.crop(-to_remove)
+                except (ValueError, TypeError):
+                    cache.crop(start_pos)
 
         position_ids = torch.arange(start_pos, start_pos + seq_len, device=self.device).unsqueeze(0)
         position_embeddings = self.rotary_emb(x, position_ids) if self.rotary_emb is not None else None
 
-        # Explicit 4D causal mask during multi-token prefill guarantees strict autoregressive
-        # attention across all transformers versions and attention backends (eager / sdpa).
+        # Explicit 4D causal mask during multi-token prefill/speculative passes guarantees strict
+        # autoregressive attention across all transformers versions and attention backends (eager / sdpa).
         causal_mask: torch.Tensor | None = None
         if seq_len > 1:
-            total_kv_len = start_pos + seq_len
+            past_kv_len = int(cache.get_seq_length()) if hasattr(cache, "get_seq_length") else start_pos
+            total_kv_len = past_kv_len + seq_len
             neg_inf = torch.finfo(self.param_dtype).min
             mask = torch.full((seq_len, total_kv_len), neg_inf, device=self.device, dtype=self.param_dtype)
-            mask = torch.triu(mask, diagonal=start_pos + 1)
+            mask = torch.triu(mask, diagonal=past_kv_len + 1)
             causal_mask = mask.unsqueeze(0).unsqueeze(0)
 
         for layer in self.layers[lo:hi]:
