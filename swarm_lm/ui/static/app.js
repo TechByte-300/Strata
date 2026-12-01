@@ -3471,6 +3471,7 @@ async function sendPrompt() {
       const v = parseInt(document.getElementById("num-max-shares")?.value || "0", 10);
       return Number.isFinite(v) && v >= 2 ? v : null;
     })(),
+    speculative_steps: document.getElementById("sel-secret-sharing")?.value === "full" ? 4 : 0,
   };
 
   let finalAssistantText = "";
@@ -3936,7 +3937,7 @@ async function refreshStatus() {
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.1.1"}`;
+    const appVer = `v${data.version || "1.1.2"}`;
     document.getElementById("mode-badge").textContent = appVer;
     const brandChip = document.querySelector(".brand-chip");
     if (brandChip) brandChip.title = `Strata ${appVer}`;
@@ -4596,8 +4597,8 @@ function renderUpdateUI(u) {
   if (btnSettingsCheck) btnSettingsCheck.textContent = isRu() ? "Проверить обновления" : "Check for updates";
 
   const st = u.status || "idle";
-  const latest = u.latest_version || u.current_version || "1.1.1";
-  const cur = u.current_version || "1.1.1";
+  const latest = u.latest_version || u.current_version || "1.1.2";
+  const cur = u.current_version || "1.1.2";
 
   if (statusText) {
     if (st === "checking") {

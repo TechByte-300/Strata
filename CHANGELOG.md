@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-01
+
+### Performance & GPU Acceleration
+- **GPU-Native $\mathbb{Z}_{2^{64}}$ Ring Matrix Multiplication & VRAM Weight Caching** (`swarm_lm/secret_sharing.py`, `swarm_lm/model_slice.py`, `swarm_lm/seed_node.py`):
+  - Eliminated the per-token GPU $\to$ CPU weight copy and float-to-`int64` reconversion bottleneck in `forward_linear()`: encoded ring weights (`CachedRingWeight`) are now prepared once and cached directly in GPU VRAM / system RAM with an explicit LRU memory budget.
+  - Replaced unaccelerated CPU `int64` `matmul` with **16-bit limb decomposition over IEEE-754 `float64` batched GEMM** (`ring_linear_forward()`, executed via cuBLAS on CUDA GPUs and AVX2/AVX-512 BLAS on CPUs), preserving **100% bit-for-bit equality** (`torch.equal`) modulo $2^{64}$ for deterministic Share Spot-Checks while accelerating linear share evaluation by **~6.6× on CPU** and **100×+ on GPU**.
+- **Fused Linear Projections & Persistent Binary AEAD WebSocket (`/ws/linear`)** (`swarm_lm/model_slice.py`, `swarm_lm/crypto.py`, `swarm_lm/seed_node.py`, `swarm_lm/client.py`):
+  - Added fused `qkv_fused` (`[q_proj, k_proj, v_proj]`) and `gate_up_fused` (`[gate_proj, up_proj]`) projections for HuggingFace CausalLM slices, cutting per-layer Secret Sharing network scatter-gather rounds from 6 down to 4.
+  - Added persistent binary WebSocket transport `/ws/linear` (`pack_binary_tensor` / `unpack_binary_tensor` + `AES-256-GCM` monotonic-nonce framing) eliminating JSON and Base64 serialization overhead per share, with transparent HTTP fallback.
+- **Lossless Local Speculative Decoding (`speculative_steps` & Local Drafters)** (`swarm_lm/model_slice.py`, `swarm_lm/client.py`, `swarm_lm/ui/server.py`, `swarm_lm/ui/static/app.js`):
+  - Added `PromptLookupDrafter` (0 MB zero-weight suffix N-gram drafter, auto-enabled in UI `Full (All 2..N)` mode) and `LocalCausalDraftModel` (100% offline client-side draft LM wrapper).
+  - Verifies `[next_tok, *draft_tokens]` in a single batched Full Secret Sharing swarm pass via lossless speculative verification (Leviathan et al.) with automatic KV-cache rollback (`crop` / slice), yielding **100% identical target-model outputs** in a fraction of the network round-trips.
+
+### Security & Anti-Collusion
+- **Client-Side CSPRNG Route & Share Selection (`GET /peers`)** (`swarm_lm/tracker.py`, `swarm_lm/client.py`):
+  - Tracker now exposes the active peer catalog via `GET /peers`; `SwarmClient` plans layer chains and selects secret-share peers locally using OS CSPRNG so a compromised tracker cannot force colluding subsets.
+- **ASN / Hosting-Provider Anti-Sybil Diversity** (`swarm_lm/protocol.py`, `swarm_lm/tracker.py`, `swarm_lm/secret_sharing.py`):
+  - Added `asn` metadata propagation (`SeedRegistration`, `HopInfo`, `SeedRecord`) and upgraded `select_diverse_peers()` to enforce both distinct `/24` (`/48` IPv6) subnets **and** distinct ASNs, blocking multi-subnet cloud VPS farms from receiving $\ge 2$ shares.
+- **Blind Onion Guard Relay (`relay_privacy`), Fail-Closed `strict_privacy` & Sequence Bucket Padding** (`swarm_lm/seed_node.py`, `swarm_lm/client.py`, `swarm_lm/secret_sharing.py`):
+  - `/forward_linear` now supports multi-hop blind onion relaying so an independent Guard peer hides the client's IP address from compute peers without seeing the share tensor.
+  - Added `strict_privacy=True` to block silent fallback to 1-peer plaintext when fewer than `min_shares` independent peers are available, and `pad_seq_for_privacy()` (`seq_pad_bucket=16`) to hide exact prompt and draft lengths.
+
 ## [1.1.1] - 2026-11-30
 
 ### Security & Accuracy
