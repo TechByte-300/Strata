@@ -17,6 +17,11 @@ import torch
 import torch.nn.functional as F
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from swarm_lm.asn_lookup import (
+    derive_verified_operator_from_url,
+    is_private_or_loopback_peer_url,
+    is_virtual_local_test_url,
+)
 from swarm_lm.crypto import (
     SigningKeyPair,
     deserialize_tensor,
@@ -491,8 +496,14 @@ class SwarmClient:
             return None
 
     def _pick_relay_guard(self, target_hop: HopInfo, excluded_nodes: list[str]) -> HopInfo | None:
-        """Select a blind Guard Relay peer from an independent subnet & ASN so `target_hop` never sees client IP."""
+        """Select a blind Guard Relay peer from an independent subnet & verified ASN so `target_hop` never sees client IP."""
+        target_is_vtest = is_virtual_local_test_url(target_hop.url)
+        if not target_is_vtest and is_private_or_loopback_peer_url(target_hop.url, resolve_dns=False):
+            # Never ask a remote relay to forward into private/LAN/loopback addresses
+            return None
+
         t_sub = subnet_key(target_hop.url)
+        t_op = derive_verified_operator_from_url(target_hop.url)
         t_asn = (target_hop.asn or "").strip().upper()
         excluded = set(excluded_nodes)
         candidates = [
@@ -501,7 +512,9 @@ class SwarmClient:
             if p.node_id != target_hop.node_id
             and p.node_id not in excluded
             and subnet_key(p.url) != t_sub
+            and (not t_op or derive_verified_operator_from_url(p.url) != t_op)
             and (not t_asn or not p.asn or p.asn.strip().upper() != t_asn)
+            and (target_is_vtest or not is_private_or_loopback_peer_url(p.url, resolve_dns=False))
         ]
         if not candidates:
             return None
@@ -1008,26 +1021,26 @@ class SwarmClient:
         repetition_penalty: float = 1.0,
         tensor_dtype: str | None = None,
         secret_sharing: bool = False,
-        secret_sharing_mode: str = "edge",
+        secret_sharing_mode: str = "full",
         edge_layers: int = 2,
         min_shares: int = 2,
         max_shares: int | None = None,
         *,
         strict_privacy: bool = False,
-        relay_privacy: bool = False,
+        relay_privacy: bool = True,
         seq_pad_bucket: int = 16,
         draft_model: DraftModelInterface | None = None,
         speculative_steps: int = 0,
         client_side_routing: bool = True,
         use_binary_ws: bool = True,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Stream generated tokens with GPU-cached Z_{2^64} Secret Sharing (Edge or Full), client-side CSPRNG routing,
-        optional blind Guard Relay hops, fail-closed `strict_privacy`, sequence bucket padding, and lossless local
-        Speculative Decoding (`draft_model` / `speculative_steps`) for multi-token batched verification."""
+        """Stream generated tokens with GPU-cached Z_{2^64} Secret Sharing (`full` default or `edge`), client-side CSPRNG routing,
+        default-on blind Guard Relay hops (`relay_privacy=True`), fail-closed `strict_privacy`, explicit fallback warnings,
+        sequence bucket padding, and lossless local Speculative Decoding (`draft_model` / `speculative_steps`)."""
         dtype_to_use = tensor_dtype or self.edge_model.tensor_dtype
-        ss_mode = str(secret_sharing_mode or "edge").strip().lower()
+        ss_mode = str(secret_sharing_mode or "full").strip().lower()
         if ss_mode not in ("edge", "full", "off"):
-            ss_mode = "edge"
+            ss_mode = "full"
         ss_enabled = bool(secret_sharing) and ss_mode != "off"
         total_model_layers = int(self.edge_model.manifest.num_layers)
         n_edge = max(1, min(int(edge_layers), max(1, total_model_layers // 2)))
@@ -1063,6 +1076,11 @@ class SwarmClient:
             and any(l in ss_target_layers for l in range(seg.layer_start, seg.layer_end))
         )
 
+        target_seg_count = sum(
+            1 for seg in chain.segments if any(l in ss_target_layers for l in range(seg.layer_start, seg.layer_end))
+        )
+        degraded_fallback = bool(ss_enabled and ss_active_segments < target_seg_count)
+
         yield {
             "event": "chain_ready",
             "session_id": client_session_id,
@@ -1077,6 +1095,7 @@ class SwarmClient:
                 "edge_layers": n_edge if (ss_enabled and ss_mode == "edge") else total_model_layers,
                 "active_segments": ss_active_segments if ss_enabled else 0,
                 "total_segments": len(chain.segments),
+                "degraded_fallback": degraded_fallback,
                 "min_shares": max(2, int(min_shares)),
                 "max_shares": max_shares,
                 "strict_privacy": bool(strict_privacy),
@@ -1123,6 +1142,17 @@ class SwarmClient:
                                     raise RuntimeError(
                                         f"Strict privacy violation blocked: segment [{seg.layer_start}, {seg.layer_end}) "
                                         f"has only {diverse_cnt} independent peers (need >= {max(2, int(min_shares))})"
+                                    )
+                                if is_prefill and has_target_layer:
+                                    events.append(
+                                        {
+                                            "event": "privacy_warning",
+                                            "reason": "single_peer_fallback",
+                                            "layer_start": seg.layer_start,
+                                            "layer_end": seg.layer_end,
+                                            "diverse_peers": diverse_cnt,
+                                            "required_peers": max(2, int(min_shares)),
+                                        }
                                     )
                                 cur, _ = await self._forward_chain(
                                     [seg.primary],

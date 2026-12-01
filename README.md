@@ -13,8 +13,8 @@ Strata pools spare RAM/VRAM across everyday computers to run open-weight languag
 ## Key Features
 
 - **Lazy `safetensors` Layer Slicing:** Each seed node reads only its assigned layer range from disk (`meta`-device skeleton + `safe_open`), using a fraction of the full model's RAM/VRAM.
-- **Privacy by Default (Split-Inference + Onion Routing):** Prompts and generated text never leave the client. Intermediate activations are onion-wrapped so each intermediate peer only knows its immediate predecessor and successor.
-- **INT8 Activation Compression & Persistent Connection Pool:** Per-tensor symmetric INT8 quantization cuts inter-node activation bandwidth in half relative to FP16 (`cosine_similarity > 0.998`), switchable between `INT8`, `FP16`, and `FP32`.
+- **Full-Model Information-Theoretic Privacy ($\mathbb{Z}_{2^{64}}$ Secret Sharing + Blind Onion Relays):** Prompts, embeddings, non-linearities, KV-cache, and `lm_head` stay on the client, while every linear layer (entry, middle, and exit) is split into $k \in [2..N]$ uniform 64-bit shares across independent providers/ASNs via blind Guard Relays that hide the client's IP.
+- **INT8 Tensor Core Ring Math & Lossless Speculative Decoding:** Seed GPUs evaluate 64-bit shares **bit-exactly** (`torch.equal`) using 3-byte balanced `int8` weights on **NVIDIA INT8 Tensor Cores (`torch._int_mm` $\to$ `int32`)** (with full-speed `FP32` fallback for non-CUDA GPUs), paired with fused `QKV`/`MLP` projections, persistent binary AEAD WebSockets (`/ws/linear`), and client-local lossless Speculative Decoding.
 - **Fault-Tolerant KV-Cache & Hot-Swap:** LRU + TTL `SessionCacheManager` on seeds plus automatic mid-generation failover to backup seeds with prefix prefill if a peer drops out.
 - **Anti-Farming Economy & Spot-Check Anti-Cheat:** Non-transferable, uptime-multiplied (`1.0x`–`2.0x`), scarce-layer-boosted, capped & decaying compute credits persisted in SQLite. Blind probabilistic Spot-Checks detect and ban malicious seeds via cosine similarity.
 - **Zero-Server P2P Discovery (Google STUN + Mainline DHT):** Pure-Python `asyncio` UDP client implementing RFC 5389 STUN (`stun.l.google.com:19302`), BEP-05 BitTorrent Mainline DHT (`get_peers` / `announce_peer`), and UDP Hole Punching for serverless private rooms (`strata://dht/<room>#<secret>`).
@@ -118,20 +118,29 @@ Covers:
 ## Security Model
 
 - **No executable weights:** Strictly `safetensors` / safe tensor formats (`trust_remote_code=False`, no `pickle` execution).
-- **Content-addressed manifests (`.aimodel`):** SHA-256 verification per layer block.
-- **Privacy:** Prompts are tokenized and decoded locally; intermediate hops only observe encrypted tensors.
+- **Content-addressed manifests (`.aimodel`):** SHA-256 verification per layer block, plus Sigstore/Cosign keyless OIDC release verification.
+- **Zero-Leakage Full Secret Sharing (Default):** All linear projections default to $k$-party modular additive secret sharing over $\mathbb{Z}_{2^{64}}$ (`Full` mode) with **bit-for-bit Share Spot-Checks**, **server- & client-verified IP-to-ASN operator diversity** (immune to self-reported ASN spoofing), **blind Onion Guard Relays** (with private/LAN SSRF blocking), sequence-length bucket padding, and optional fail-closed `Strict` mode.
 
 ---
 
 ## Roadmap
 
-- [x] Lazy `safetensors` slicing, LRU/TTL KV-cache, INT8 activation compression
-- [x] Onion routing, hot-swap failover, SQLite quota ledger & Spot-Check anti-cheat
-- [x] Desktop UI (`--desktop`), multi-network Chrome tabs, projects, skills, OpenAI API
-- [x] Zero-server discovery via Google STUN (RFC 5389) + BitTorrent Mainline DHT (BEP-05) + UDP Hole Punching
-- [ ] Direct QUIC / Iroh tensor transport across NAT (replacing HTTP between remote seeds)
-- [ ] P2P layer weight distribution between peers without HuggingFace WebSeed
-- [ ] Native Rust + `llama.cpp` (GGUF) + Tauri standalone installer
+### Completed
+- [x] Lazy `safetensors` slicing, optional NF4/INT8 weight quantization, LRU/TTL KV-cache & micro-batching
+- [x] End-to-end X25519 + AES-256-GCM onion routing, hot-swap failover, SQLite quota ledger & Ed25519 Spot-Check anti-cheat
+- [x] Zero-server discovery via Google STUN (RFC 5389) + BitTorrent Mainline DHT (BEP-05) + UDP hole punching & encrypted relay fallback
+- [x] Full-model $\mathbb{Z}_{2^{64}}$ Secret Sharing on **INT8 Tensor Cores (`torch._int_mm`)**, fused QKV/MLP, binary `/ws/linear` WebSockets, lossless local Speculative Decoding, verified ASN anti-Sybil & blind Guard Relays
+- [x] Desktop Studio (`--desktop`), multi-network tabs, projects, skills hub, Sigstore auto-updater & OpenAI `/v1/chat/completions` API
+
+### Next — AMD Radeon GPU Support ("Red Team" Compute Initiative)
+- [ ] **Phase 1 — Native AMD ROCm / HIP Acceleration (Linux & Windows HIP SDK):** Full seed & edge inference on **AMD Radeon RX 7000 / RX 9000 (RDNA 3 / RDNA 4)** and Instinct GPUs, using WMMA / Matrix Cores and the built-in exact `INT8 -> FP32` chunked ring engine (hardware telemetry for `ROCm` / `rocm-smi` is already wired in `swarm_lm/hardware.py`).
+- [ ] **Phase 2 — Windows Plug-and-Play via DirectML (`torch-directml`):** Zero-setup Windows GPU execution for **Radeon RX 6000 / 7000 / 9000** discrete cards and **Ryzen AI / Radeon 780M / 890M** APUs with automatic unified-memory (UMA) shard sizing.
+- [ ] **Phase 3 — Vulkan & `llama.cpp` (GGUF) Cross-Vendor Backend:** Vendor-neutral Vulkan compute shaders supporting older **Radeon RX 500 / Vega / RX 5000**, Intel Arc, and integrated GPUs inside a standalone native Rust + Tauri client.
+
+### Next — P2P Network & Cryptography
+- [ ] Server-to-server 3-party MPC (Beaver triples / RSS) for non-linear layers between low-latency seed peers
+- [ ] Direct QUIC / Iroh binary tensor transport across NAT
+- [ ] BitTorrent-style P2P `.safetensors` shard swarming between peers without HuggingFace WebSeed
 
 ---
 

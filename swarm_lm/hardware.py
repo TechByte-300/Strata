@@ -359,19 +359,93 @@ def _detect_gpus_windows_registry() -> list[dict[str, Any]]:
     return gpus
 
 
+def _is_rocm_runtime() -> bool:
+    return bool(getattr(getattr(torch, "version", None), "hip", None))
+
+
+def _is_directml_available() -> bool:
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec("torch_directml") is not None
+    except Exception:
+        return False
+
+
+def _detect_gpus_rocm_smi() -> list[dict[str, Any]]:
+    """Detect AMD Radeon / Instinct GPUs via `rocm-smi` when ROCm CLI tools are installed."""
+    creationflags = 0x08000000 if os.name == "nt" else 0
+    try:
+        res = subprocess.run(
+            ["rocm-smi", "--showproductname", "--showmeminfo", "vram", "--showuse", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=1.8,
+            creationflags=creationflags,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return []
+        raw = json.loads(res.stdout)
+        if not isinstance(raw, dict):
+            return []
+        gpus: list[dict[str, Any]] = []
+        idx = 0
+        for key, info in raw.items():
+            if not str(key).lower().startswith("card") or not isinstance(info, dict):
+                continue
+            name = str(
+                info.get("Card series")
+                or info.get("Card model")
+                or info.get("Card SKU")
+                or "AMD Radeon GPU"
+            ).strip()
+            total_b = int(info.get("VRAM Total Memory (B)") or 0)
+            used_b = int(info.get("VRAM Total Used Memory (B)") or 0)
+            free_b = max(0, total_b - used_b)
+            util_raw = str(info.get("GPU use (%)") or "").strip().rstrip("%")
+            util_pct = float(util_raw) if util_raw.replace(".", "", 1).isdigit() else None
+            used_pct = round((used_b / total_b) * 100.0, 1) if total_b > 0 else 0.0
+            gpus.append(
+                {
+                    "index": idx,
+                    "name": name,
+                    "vendor": "AMD",
+                    "total_vram_gb": _bytes_to_gb(total_b),
+                    "used_vram_gb": _bytes_to_gb(used_b),
+                    "free_vram_gb": _bytes_to_gb(free_b),
+                    "used_pct": used_pct,
+                    "utilization_pct": util_pct,
+                    "cuda": False,
+                    "rocm": _is_rocm_runtime(),
+                    "backend": "rocm" if _is_rocm_runtime() else "rocm-smi",
+                    "source": "rocm-smi",
+                }
+            )
+            idx += 1
+        return gpus
+    except Exception:
+        return []
+
+
 def detect_gpus(force_refresh: bool = False) -> list[dict[str, Any]]:
     now = time.time()
     if not force_refresh and _GPU_CACHE["data"] is not None and (now - _GPU_CACHE["ts"]) < 2.0:
         return [dict(g) for g in _GPU_CACHE["data"]]
 
     gpus: list[dict[str, Any]] = []
+    is_rocm = _is_rocm_runtime()
+    dml_ok = _is_directml_available()
 
-    # 1. PyTorch CUDA live query
+    # 1. PyTorch CUDA / AMD ROCm (HIP) live query
     if torch.cuda.is_available():
         try:
             count = torch.cuda.device_count()
             for i in range(count):
                 props = torch.cuda.get_device_properties(i)
+                dev_name = str(props.name)
+                low_name = dev_name.lower()
+                vendor = "AMD" if (is_rocm or "amd" in low_name or "radeon" in low_name or "instinct" in low_name) else "NVIDIA"
                 total_b = int(props.total_memory)
                 try:
                     free_b, total_info_b = torch.cuda.mem_get_info(i)
@@ -386,38 +460,50 @@ def detect_gpus(force_refresh: bool = False) -> list[dict[str, Any]]:
                 gpus.append(
                     {
                         "index": i,
-                        "name": str(props.name),
-                        "vendor": "NVIDIA",
+                        "name": dev_name,
+                        "vendor": vendor,
                         "total_vram_gb": _bytes_to_gb(total_b),
                         "used_vram_gb": _bytes_to_gb(used_b),
                         "free_vram_gb": _bytes_to_gb(free_b),
                         "process_vram_gb": _bytes_to_gb(proc_b),
                         "used_pct": used_pct,
                         "utilization_pct": None,
-                        "cuda": True,
-                        "source": "cuda",
+                        "cuda": not is_rocm,
+                        "rocm": is_rocm,
+                        "backend": "rocm" if is_rocm else "cuda",
+                        "source": "rocm" if is_rocm else "cuda",
                     }
                 )
         except Exception:
             pass
 
-    # 2. Enrich or detect via nvidia-smi (works even when CPU-only PyTorch is installed)
+    # 2. Enrich or detect via nvidia-smi / rocm-smi (works even when CPU-only PyTorch is installed)
     smi_gpus = _detect_gpus_nvidia_smi()
     if not gpus and smi_gpus:
         for sg in smi_gpus:
             sg["cuda"] = False
+            sg["rocm"] = False
+            sg["backend"] = "nvidia-smi"
             gpus.append(sg)
-    elif gpus and smi_gpus:
+    elif gpus and smi_gpus and not is_rocm:
         for g in gpus:
             match = next((s for s in smi_gpus if s["index"] == g["index"]), None)
             if match and match.get("utilization_pct") is not None:
                 g["utilization_pct"] = match["utilization_pct"]
 
-    # 3. Windows Registry fallback (AMD / Intel / non-NVIDIA adapters)
+    if not gpus:
+        rocm_gpus = _detect_gpus_rocm_smi()
+        if rocm_gpus:
+            gpus.extend(rocm_gpus)
+
+    # 3. Windows Registry fallback (AMD Radeon / Intel Arc / non-NVIDIA adapters)
     if not gpus:
         reg_gpus = _detect_gpus_windows_registry()
         for rg in reg_gpus:
             rg["cuda"] = False
+            rg["rocm"] = False
+            rg["directml"] = dml_ok and rg.get("vendor") in ("AMD", "Intel", "NVIDIA")
+            rg["backend"] = "directml" if rg["directml"] else "cpu_fallback"
             gpus.append(rg)
 
     _GPU_CACHE["ts"] = now
@@ -462,7 +548,7 @@ def _clamp_limits(raw: dict[str, Any], hw: dict[str, Any]) -> dict[str, Any]:
     vram_total = float((hw.get("primary_gpu") or {}).get("total_vram_gb") or 0.0)
 
     device = str(raw.get("device") or defaults["device"]).lower()
-    if device not in ("auto", "cuda", "cpu"):
+    if device not in ("auto", "cuda", "rocm", "dml", "cpu"):
         device = "auto"
 
     try:
@@ -568,14 +654,20 @@ def get_hardware_snapshot(
     gpus = detect_gpus(force_refresh=force_refresh)
     primary_gpu = gpus[0] if gpus else None
     cuda_ok = bool(torch.cuda.is_available())
+    rocm_ok = cuda_ok and _is_rocm_runtime()
+    dml_ok = _is_directml_available()
+    gpu_backend = "rocm" if rocm_ok else ("cuda" if cuda_ok else ("directml" if dml_ok else "cpu"))
     snap: dict[str, Any] = {
         "cpu": cpu,
         "ram": ram,
         "gpus": gpus,
         "primary_gpu": primary_gpu,
-        "cuda_available": cuda_ok,
+        "cuda_available": cuda_ok and not rocm_ok,
+        "rocm_available": rocm_ok,
+        "directml_available": dml_ok,
+        "gpu_backend": gpu_backend,
         "torch_version": torch.__version__,
-        "torch_device": "cuda" if cuda_ok else "cpu",
+        "torch_device": "cuda" if cuda_ok else ("dml" if dml_ok else "cpu"),
         "os": f"{platform.system()} {platform.release()}",
     }
     if include_limits:

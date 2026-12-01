@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 
+from swarm_lm.asn_lookup import derive_verified_operator_from_url, is_private_or_loopback_peer_url
 from swarm_lm.crypto import verify_obj_signature
 from swarm_lm.protocol import (
     ChainRequest,
@@ -228,12 +229,14 @@ class TrackerState:
         admin_token: str | None = None,
         spot_check_quorum: int = 1,
         max_seeds_per_subnet: int = 8,
+        allow_private_seeds: bool = True,
     ) -> None:
         self.heartbeat_timeout_sec = heartbeat_timeout_sec
         self.secret = secret
         self.admin_token = admin_token
         self.spot_check_quorum = max(1, int(spot_check_quorum))
         self.max_seeds_per_subnet = max(1, int(max_seeds_per_subnet))
+        self.allow_private_seeds = bool(allow_private_seeds)
         self.db = TrackerDB(db_path) if db_path else None
         self.manifests: dict[str, ModelManifest] = {}
         self.lobby_meta: dict[str, dict[str, Any]] = {}
@@ -514,6 +517,11 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
         if reg.layer_start >= reg.layer_end:
             raise HTTPException(status_code=422, detail="layer_start must be less than layer_end")
         clean_url = _validate_seed_url(reg.url)
+        if not tracker.allow_private_seeds and is_private_or_loopback_peer_url(clean_url, resolve_dns=True):
+            raise HTTPException(
+                status_code=422,
+                detail="Private/loopback seed URLs are disallowed on this public tracker",
+            )
         now = time.time()
 
         existing = tracker.seeds.get(reg.node_id)
@@ -571,6 +579,9 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
         last_cu = existing.last_credit_update if existing else (persisted["last_credit_update"] if persisted else now)
         strikes = existing.strikes if existing else (persisted["strikes"] if persisted else 0)
 
+        # Anti-Sybil: NEVER trust self-reported `reg.asn`; derive verified ASN/operator strictly from peer URL/IP!
+        verified_asn = derive_verified_operator_from_url(clean_url, resolve_dns=False)
+
         rec = SeedRecord(
             node_id=reg.node_id,
             url=clean_url,
@@ -583,7 +594,7 @@ def create_tracker_app(state: TrackerState | None = None) -> FastAPI:
             power_limit_pct=reg.power_limit_pct,
             vram_budget_mb=reg.vram_budget_mb,
             weight_quant=reg.weight_quant,
-            asn=str(reg.asn or "").strip().upper(),
+            asn=verified_asn,
             registered_at=existing.registered_at if existing else now,
             last_heartbeat=now,
             tokens_processed=tokens,

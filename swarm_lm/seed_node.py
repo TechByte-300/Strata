@@ -18,6 +18,7 @@ import torch
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 
+from swarm_lm.asn_lookup import is_private_or_loopback_peer_url, is_virtual_local_test_url
 from swarm_lm.crypto import (
     NodeKeyPair,
     SigningKeyPair,
@@ -182,6 +183,7 @@ class SeedRuntime:
         http_client: httpx.AsyncClient | None = None,
         admin_token: str | None = None,
         allow_chaos_admin: bool = False,
+        allow_private_relay: bool = False,
         max_batch_size: int = 8,
         batch_window_ms: float = 4.0,
     ) -> None:
@@ -197,6 +199,7 @@ class SeedRuntime:
         self.secret = secret
         self.admin_token = admin_token
         self.allow_chaos_admin = allow_chaos_admin
+        self.allow_private_relay = bool(allow_private_relay)
         self.batch_scheduler = SeedBatchScheduler(
             layer_slice,
             max_batch_size=max_batch_size,
@@ -251,11 +254,44 @@ class SeedRuntime:
                 raise HTTPException(status_code=400, detail="Replayed onion envelope")
             self._seen_jti[jti] = now
 
+    def _is_loopback_only_room(self) -> bool:
+        """True only when this seed's tracker itself runs on loopback (`127.0.0.1` / `localhost` / `::1`)."""
+        host = (urlparse(self.tracker_url).hostname or "").strip().lower()
+        if host in ("localhost", "localhost.localdomain"):
+            return True
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
     async def authorize_next_url(self, next_url: str) -> str:
-        """Prevent SSRF & X-Swarm-Secret exfiltration by allowing forwarding ONLY to tracker-registered peers."""
+        """Prevent SSRF & X-Swarm-Secret exfiltration by allowing forwarding ONLY to tracker-registered peers,
+        and refusing private/LAN/loopback addresses unless explicitly running in a local-only room."""
         clean = _is_safe_peer_url_syntax(next_url)
         if not clean:
             raise HTTPException(status_code=403, detail="Disallowed next hop URL")
+
+        if not self.allow_private_relay:
+            if is_virtual_local_test_url(self.tracker_url) and is_virtual_local_test_url(clean):
+                pass
+            elif self._is_loopback_only_room():
+                # Loopback-only single-PC cluster may forward to loopback peers, NEVER to LAN (`192.168.x.x` / `10.x.x.x`)
+                nhost = (urlparse(clean).hostname or "").strip().lower()
+                is_loop = nhost in ("localhost", "localhost.localdomain")
+                if not is_loop:
+                    with contextlib.suppress(ValueError):
+                        is_loop = ipaddress.ip_address(nhost).is_loopback
+                if not is_loop and is_private_or_loopback_peer_url(clean, resolve_dns=True):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Relay forwarding to private/local network addresses is forbidden",
+                    )
+            else:
+                if is_private_or_loopback_peer_url(clean, resolve_dns=True):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Relay forwarding to private/local network addresses is forbidden",
+                    )
 
         now = time.time()
         if clean not in self._known_peer_urls or (now - self._peers_refreshed_at) > 15.0:
@@ -458,7 +494,8 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
                 device=runtime.layer_slice.device,
                 target_dtype=torch.int64 if is_ring else torch.float32,
             )
-            out = runtime.layer_slice.forward_linear(
+            out = await asyncio.to_thread(
+                runtime.layer_slice.forward_linear,
                 layer_idx=req.layer_idx,
                 proj=req.proj,
                 hidden=share_tensor,
@@ -551,7 +588,8 @@ def create_seed_app(runtime: SeedRuntime, enable_background_hb: bool = True) -> 
                     await websocket.close(code=1002)
                     return
 
-                out = runtime.layer_slice.forward_linear(
+                out = await asyncio.to_thread(
+                    runtime.layer_slice.forward_linear,
                     layer_idx=int(layer_idx),
                     proj=proj,
                     hidden=share_tensor,

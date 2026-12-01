@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-01
+
+### Performance & GPU Acceleration
+- **INT8 Tensor Core $\mathbb{Z}_{2^{64}}$ Ring Engine (`torch._int_mm` $\to$ Exact `int32`)** (`swarm_lm/secret_sharing.py`, `swarm_lm/model_slice.py`):
+  - Replaced `float64` GPU ring arithmetic (throttled to 1/64 speed on consumer GeForce GPUs) with an **8×3 balanced signed `int8` limb engine**: stores encoded weights in **3 bytes/weight** (`2.67×` less VRAM & memory bandwidth than `float64`) and executes via **NVIDIA INT8 Tensor Cores (`torch._int_mm` $\to$ `int32`)** at full GeForce Tensor Core throughput while maintaining **100% bit-for-bit equality** (`torch.equal`) modulo $2^{64}$.
+  - Includes an automatic **full-speed `FP32` chunked fallback** (`K_chunk=512`, `allow_tf32=False`, exact in IEEE-754 24-bit mantissa) for non-CUDA GPUs and offloads `forward_linear` via `asyncio.to_thread` so heavy compute never stalls seed heartbeats.
+- **AMD Radeon GPU Detection & Roadmap (`ROCm` / `DirectML`)** (`swarm_lm/hardware.py`, `README.md`):
+  - Added live AMD ROCm (`torch.version.hip`), `rocm-smi`, and `torch-directml` detection in `detect_gpus()` and `get_hardware_snapshot()`, plus a 3-phase AMD Radeon acceleration roadmap (`ROCm/HIP`, Windows `DirectML`, and `Vulkan/GGUF`).
+
+### Security & Hardened Defaults
+- **Server- & Client-Verified IP-to-ASN Anti-Sybil (`swarm_lm/asn_lookup.py`, `swarm_lm/tracker.py`, `swarm_lm/secret_sharing.py`)**:
+  - Closed self-reported `reg.asn` spoofing: tracker ignores peer-supplied `asn` strings and derives operator identity strictly from peer IP/domain; clients independently enforce diversity across an embedded cloud/VPS CIDR table (Hetzner, OVH, DigitalOcean, AWS, GCP, Azure, Vultr, Linode, Contabo, Oracle, Scaleway, Selectel) and `/16` BGP allocation blocks.
+- **Private / LAN Relay SSRF Protection (`swarm_lm/seed_node.py`, `swarm_lm/asn_lookup.py`, `swarm_lm/client.py`)**:
+  - `authorize_next_url()` resolves DNS and blocks relay forwarding into RFC1918 (`192.168.x.x`, `10.x.x.x`, `172.16.x.x`), loopback (`127.x.x.x`, `localhost`), CGNAT (`100.64.x.x`), and link-local (`169.254.x.x`) addresses (`HTTP 403`) unless the room is explicitly local-only.
+- **Stronger Privacy Defaults & Explicit UI Controls (`swarm_lm/client.py`, `swarm_lm/ui/server.py`, `swarm_lm/ui/static/index.html`, `swarm_lm/ui/static/app.js`)**:
+  - Switched default Secret Sharing mode from `edge` to **`full` (`Full (All 2..N)`)**, enabled **`relay_privacy=True`** by default (`Max shares = 4`), fixed the Russian `Только TEE` checkbox label and DHT online seed counter, exposed `Relay IP` and fail-closed `Strict` checkboxes in Chat Parameters, and added an explicit `⚠ 1-peer fallback` warning badge whenever `< 2` independent peers are available.
+
 ## [1.1.4] - 2026-12-01
 
 ### UI Polish

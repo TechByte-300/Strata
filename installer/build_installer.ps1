@@ -5,7 +5,7 @@
 #>
 
 param(
-    [string]$Version = "1.1.4",
+    [string]$Version = "1.1.5",
     [string]$CertThumbprint = $env:STRATA_CERT_THUMBPRINT,
     [string]$TimestampUrl = "https://timestamp.digicert.com",
     [switch]$Sigstore

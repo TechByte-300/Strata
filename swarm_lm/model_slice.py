@@ -1179,7 +1179,7 @@ class HFLayerSlice:
     @staticmethod
     def _cached_ring_nbytes(cached: Any) -> int:
         total = 0
-        for attr in ("w_t_f64", "w_t_i32", "bias_i64"):
+        for attr in ("w_t_i8_packed", "w_int_mm_col", "w_t_f64", "w_t_i32", "bias_i64"):
             t = getattr(cached, attr, None)
             if isinstance(t, torch.Tensor):
                 total += t.numel() * t.element_size()

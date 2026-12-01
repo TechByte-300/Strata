@@ -533,13 +533,13 @@ class ChatRequest(BaseModel):
     top_p: float = 0.9
     repetition_penalty: float = 1.15
     tensor_dtype: str | None = None
-    secret_sharing: bool = False
-    secret_sharing_mode: str = "edge"  # "edge" (fast boundary layers), "full" (all layers), "off"
+    secret_sharing: bool = True
+    secret_sharing_mode: str = "full"  # "full" (all layers, default), "edge" (fast boundary layers), "off"
     edge_layers: int = 2
     min_shares: int = 2
-    max_shares: int | None = None
+    max_shares: int | None = 4
     strict_privacy: bool = False
-    relay_privacy: bool = False
+    relay_privacy: bool = True
     speculative_steps: int = 0
 
 

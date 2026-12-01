@@ -69,8 +69,10 @@ const DEFAULT_SETTINGS = {
   rotateChain: true,
   defaultTee: false,
   secretSharing: true,
-  secretSharingMode: "edge",
-  maxShares: 0,
+  secretSharingMode: "full",
+  maxShares: 4,
+  relayPrivacy: true,
+  strictPrivacy: false,
   dtype: "float16",
   temp: 0.7,
   rep: 1.15,
@@ -116,6 +118,9 @@ const I18N = {
     route_label: "Route:",
     route_pending: "Will build on first message",
     tee_only: "TEE only",
+    relay_ip: "Relay IP",
+    strict_mode: "Strict",
+    fallback_warn: "⚠ 1-peer fallback (no split)",
     secret_sharing: "Secret Sharing (2..N)",
     max_shares_label: "Max shares",
     tokens_label: "Tokens",
@@ -316,7 +321,11 @@ const I18N = {
     chat_params: "Параметры",
     route_label: "Маршрут:",
     route_pending: "Построится при первом запросе",
-    tee_only: "Secret Sharing (2..N)",
+    tee_only: "Только TEE",
+    relay_ip: "Релей IP",
+    strict_mode: "Строгий",
+    fallback_warn: "⚠ 1 сид (без деления долей)",
+    secret_sharing: "Secret Sharing (2..N)",
     max_shares_label: "Макс. долей",
     tokens_label: "Токены",
     chat_empty_title: "Приватная распределённая студия",
@@ -621,9 +630,13 @@ function applySettingsToUI() {
   const chkTee = document.getElementById("chk-tee");
   if (chkTee) chkTee.checked = !!appSettings.defaultTee;
   const selSS = document.getElementById("sel-secret-sharing");
-  if (selSS) selSS.value = appSettings.secretSharingMode || (appSettings.secretSharing === false ? "off" : "edge");
+  if (selSS) selSS.value = appSettings.secretSharingMode || (appSettings.secretSharing === false ? "off" : "full");
   const numMaxShares = document.getElementById("num-max-shares");
-  if (numMaxShares) numMaxShares.value = Number(appSettings.maxShares || 0);
+  if (numMaxShares) numMaxShares.value = Number(appSettings.maxShares ?? 4);
+  const chkRelay = document.getElementById("chk-relay");
+  if (chkRelay) chkRelay.checked = appSettings.relayPrivacy !== false;
+  const chkStrict = document.getElementById("chk-strict");
+  if (chkStrict) chkStrict.checked = !!appSettings.strictPrivacy;
   const selDtype = document.getElementById("sel-dtype");
   if (selDtype) selDtype.value = appSettings.dtype || "float16";
   const numTemp = document.getElementById("num-temp");
@@ -3463,14 +3476,16 @@ async function sendPrompt() {
     top_p: 0.9,
     repetition_penalty: Number.isFinite(parseFloat(document.getElementById("num-rep").value)) ? parseFloat(document.getElementById("num-rep").value) : 1.15,
     tensor_dtype: document.getElementById("sel-dtype").value,
-    secret_sharing: (document.getElementById("sel-secret-sharing")?.value || "edge") !== "off",
-    secret_sharing_mode: document.getElementById("sel-secret-sharing")?.value || "edge",
+    secret_sharing: (document.getElementById("sel-secret-sharing")?.value || "full") !== "off",
+    secret_sharing_mode: document.getElementById("sel-secret-sharing")?.value || "full",
     edge_layers: 2,
     min_shares: 2,
     max_shares: (() => {
-      const v = parseInt(document.getElementById("num-max-shares")?.value || "0", 10);
+      const v = parseInt(document.getElementById("num-max-shares")?.value || "4", 10);
       return Number.isFinite(v) && v >= 2 ? v : null;
     })(),
+    relay_privacy: document.getElementById("chk-relay") ? document.getElementById("chk-relay").checked : true,
+    strict_privacy: document.getElementById("chk-strict") ? document.getElementById("chk-strict").checked : false,
     speculative_steps: document.getElementById("sel-secret-sharing")?.value === "full" ? 4 : 0,
   };
 
@@ -3507,9 +3522,16 @@ async function sendPrompt() {
           renderChain(ev.hops);
           const ss = ev.secret_sharing;
           const ssModeLbl = ss?.mode === "full" ? "SS-Full" : "SS-Edge";
-          const ssTag = ss?.enabled && ss.active_segments > 0 ? ` · ${ssModeLbl} (${ss.min_shares}..${ss.max_shares || "N"})` : "";
+          const ssTag = ss?.enabled && ss.active_segments > 0
+            ? ` · ${ssModeLbl} (${ss.min_shares}..${ss.max_shares || "N"})`
+            : (ss?.enabled && ss.degraded_fallback ? ` · ${t("fallback_warn")}` : "");
           document.getElementById("chain-metrics").textContent =
             `${ev.tensor_dtype.toUpperCase()} · ~${ev.estimated_latency_ms} ${t("ms_unit")} · ${ev.priority_tier}${ssTag}`;
+        } else if (ev.event === "privacy_warning") {
+          const cm = document.getElementById("chain-metrics");
+          if (cm && !cm.textContent.includes("⚠")) {
+            cm.textContent += ` · ${t("fallback_warn")}`;
+          }
         } else if (ev.event === "token") {
           if (typeof ev.full_text === "string") {
             finalAssistantText = ev.full_text;
@@ -3931,13 +3953,15 @@ async function refreshStatus() {
     const sbNetName = document.getElementById("sb-net-name");
     if (sbNetName) sbNetName.textContent = srv.name;
 
-    const aliveCount = (data.seeds || []).filter((s) => s.alive).length;
-    const totalSeeds = (data.seeds || []).length;
+    const seedAlive = (data.seeds || []).filter((s) => s.alive).length;
+    const seedTotal = (data.seeds || []).length;
+    const aliveCount = seedTotal > 0 ? seedAlive : Number(data.server_info?.online_seeds || 0);
+    const totalSeeds = seedTotal > 0 ? seedTotal : Number(data.server_info?.total_seeds || 0);
     document.getElementById("server-meta").textContent = data.online
       ? `${aliveCount} ${t("online")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`
       : `${t("offline")} · ${srv.tracker_url.replace(/^https?:\/\//, "")}`;
     document.getElementById("badge-seeds-online").textContent = `${aliveCount}/${totalSeeds}`;
-    const appVer = `v${data.version || "1.1.2"}`;
+    const appVer = `v${data.version || "1.1.5"}`;
     document.getElementById("mode-badge").textContent = appVer;
     const brandChip = document.querySelector(".brand-chip");
     if (brandChip) brandChip.title = `Strata ${appVer}`;
@@ -4597,8 +4621,8 @@ function renderUpdateUI(u) {
   if (btnSettingsCheck) btnSettingsCheck.textContent = isRu() ? "Проверить обновления" : "Check for updates";
 
   const st = u.status || "idle";
-  const latest = u.latest_version || u.current_version || "1.1.2";
-  const cur = u.current_version || "1.1.2";
+  const latest = u.latest_version || u.current_version || "1.1.5";
+  const cur = u.current_version || "1.1.5";
 
   if (statusText) {
     if (st === "checking") {

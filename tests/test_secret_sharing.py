@@ -514,3 +514,149 @@ def test_binary_ws_linear_channel_end_to_end():
     rec = reconstruct_shares_ring(outs)
     expected = sl.forward_linear(0, "qkv", x, include_bias=True)
     assert torch.allclose(rec, expected, atol=5e-4)
+
+
+def test_int8_ring_backend_bit_exact_and_compact_vram():
+    """8x3 balanced signed `int8` ring engine (`backend='int8'`) is 100% bit-exact (`torch.equal`) across
+    multi-chunk dimensions (`K=1536 > 512`) and int64 boundary values (`-2^63`, `2^63-1`, `-1`), using 3 bytes/weight."""
+    from swarm_lm.secret_sharing import prepare_ring_weight, ring_linear_forward
+
+    torch.manual_seed(2026)
+    x = torch.randn(1, 5, 1536, dtype=torch.float32)
+    shares = split_secret_shares_ring(x, 3)
+    # Inject exact two's-complement extreme edge cases into share 0
+    shares[0][0, 0, 0] = -(1 << 63)
+    shares[0][0, 0, 1] = (1 << 63) - 1
+    shares[0][0, 0, 2] = -1
+    shares[0][0, 0, 3] = 0
+
+    w = torch.randn(384, 1536, dtype=torch.float32) * 0.25
+    b = torch.randn(384, dtype=torch.float32) * 0.05
+    w_i64 = encode_fixed_point(w)
+    b_i64 = encode_fixed_point(b, scale_bits=RING_OUT_SCALE_BITS)
+
+    cached_i8 = prepare_ring_weight(w, b, device="cpu", backend="int8")
+    assert cached_i8.backend == "int8"
+    assert cached_i8.w_t_i8_packed is not None
+    assert cached_i8.w_t_i8_packed.dtype == torch.int8
+    # 3 bytes per weight vs 8 bytes in float64 -> 2.67x smaller in VRAM!
+    assert cached_i8.w_t_i8_packed.numel() == 3 * w.numel()
+
+    for idx, sh in enumerate(shares):
+        inc_b = idx == 0
+        ref = torch.matmul(sh, w_i64.T) + (b_i64 if inc_b else 0)
+        got = ring_linear_forward(sh, cached_i8, include_bias=inc_b)
+        assert torch.equal(got, ref), f"INT8 ring engine mismatch on share {idx}!"
+
+
+@pytest.mark.asyncio
+async def test_spoofed_asn_defeated_by_server_and_client_verified_operator():
+    """Defeats self-reported ASN spoofing:
+    1) Tracker ignores fake `asn` sent by registering seed and overwrites it with IP-verified operator.
+    2) Client blocks a Hetzner farm spanning 5 completely different /8 blocks even when each node lies with a distinct ASN."""
+    from swarm_lm.crypto import NodeKeyPair
+
+    class _SpoofPeer:
+        def __init__(self, nid: str, url: str, fake_asn: str) -> None:
+            self.node_id = nid
+            self.url = url
+            self.asn = fake_asn
+
+    # 1. Attacker rents 5 Hetzner servers in 5 different /8s and lies with 5 distinct fake ASNs
+    hetzner_ips = ["95.216.10.5", "65.108.20.9", "135.181.30.1", "49.12.40.2", "159.69.50.3"]
+    spoof_farm = [_SpoofPeer(f"hz-{i}", f"http://{ip}:5001", f"AS9000{i}") for i, ip in enumerate(hetzner_ips)]
+    picked_hz = select_diverse_peers(spoof_farm, 5, strict_subnet_diversity=True)
+    assert len(picked_hz) == 1, "Multi-/8 Hetzner farm with spoofed ASNs must get at most 1 share!"
+
+    # 2. Attacker rents 4 VPSes in 4 distinct /24s of the same /16 datacenter with 4 fake ASNs
+    dc16_farm = [_SpoofPeer(f"dc-{i}", f"http://198.50.{10 + i}.7:5001", f"AS8000{i}") for i in range(4)]
+    picked_dc = select_diverse_peers(dc16_farm, 4, strict_subnet_diversity=True)
+    assert len(picked_dc) == 1, "Same-/16 datacenter farm with spoofed ASNs must get at most 1 share!"
+
+    # 3. Tracker `/register_seed` discards self-reported `asn="AS_FAKE_999"` and sets verified `AS24940`
+    tracker_state = TrackerState()
+    app = create_tracker_app(tracker_state)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tracker.local") as client:
+        kp = NodeKeyPair.generate()
+        r = await client.post(
+            "/register_seed",
+            json={
+                "node_id": "liar-seed",
+                "url": "http://95.216.42.10:5001",
+                "public_key_b64": kp.public_key_b64,
+                "model_id": "aimodel:test",
+                "layer_start": 0,
+                "layer_end": 2,
+                "asn": "AS_FAKE_999",
+            },
+        )
+        assert r.status_code == 200
+        peers_resp = await client.get("/peers", params={"model_id": "aimodel:test"})
+        peers = peers_resp.json()
+        assert len(peers) == 1
+        assert peers[0]["asn"] == "AS24940"
+
+
+@pytest.mark.asyncio
+async def test_relay_blocks_private_lan_and_loopback_ssrf_in_public_room():
+    """In a non-local room, relays refuse to forward to registered RFC1918 / router / loopback addresses (`HTTP 403`)."""
+    from fastapi import HTTPException
+
+    sl = TinyLayerSlice(0, 2, device="cpu", seed=42)
+    rt = SeedRuntime(
+        node_id="public-relay",
+        url="http://198.51.100.10:5001",
+        tracker_url="http://203.0.113.1:5000",  # Public tracker (not loopback/.local)
+        layer_slice=sl,
+        allow_private_relay=False,
+    )
+    # Even if an attacker managed to register private/home-router URLs in `_known_peer_urls`:
+    evil_targets = [
+        "http://192.168.1.1:80",
+        "http://10.0.0.1:8080",
+        "http://172.16.5.4:5000",
+        "http://127.0.0.1:8080",
+        "http://localhost:8080",
+        "http://100.64.1.5:5001",
+    ]
+    rt._known_peer_urls = set(evil_targets) | {"http://192.0.2.55:5001"}
+    rt._peers_refreshed_at = 1e12
+
+    for bad_url in evil_targets:
+        with pytest.raises(HTTPException) as exc_info:
+            await rt.authorize_next_url(bad_url)
+        assert exc_info.value.status_code == 403
+        assert "private/local" in str(exc_info.value.detail)
+
+    # Legitimate public peer succeeds
+    ok = await rt.authorize_next_url("http://192.0.2.55:5001")
+    assert ok == "http://192.0.2.55:5001"
+
+
+@pytest.mark.asyncio
+async def test_privacy_defaults_full_relay_and_explicit_fallback_warning():
+    """`secret_sharing=True` defaults to `mode='full'` + `relay_privacy=True`, and emits explicit `privacy_warning`
+    instead of silent fallback when only 1 peer is online (`strict_privacy=False`)."""
+    _tracker, _runtimes, swarm_client, http_client = await _build_replicated_swarm(replicas_per_segment=1)
+    try:
+        ready_ev = None
+        warnings: list[dict] = []
+        async for ev in swarm_client.generate_stream(
+            prompt="Warn me",
+            max_new_tokens=2,
+            secret_sharing=True,
+        ):
+            if ev["event"] == "chain_ready":
+                ready_ev = ev
+            elif ev["event"] == "privacy_warning":
+                warnings.append(ev)
+
+        assert ready_ev is not None
+        ss_info = ready_ev["secret_sharing"]
+        assert ss_info["mode"] == "full"
+        assert ss_info["relay_privacy"] is True
+        assert ss_info["degraded_fallback"] is True
+        assert len(warnings) >= 1
+        assert warnings[0]["reason"] == "single_peer_fallback"
+    finally:
+        await http_client.aclose()
