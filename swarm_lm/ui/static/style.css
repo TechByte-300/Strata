@@ -726,10 +726,13 @@ html, body {
   color: var(--text);
   font-size: 12.5px;
   font-weight: 520;
+  line-height: 1.2;
+  text-align: center;
   font-family: inherit;
   text-decoration: none;
   cursor: pointer;
-  transition: background 0.18s var(--ease), border-color 0.18s var(--ease), transform 0.12s var(--ease), box-shadow 0.18s var(--ease), opacity 0.16s;
+  box-shadow: none;
+  transition: background 0.18s var(--ease), border-color 0.18s var(--ease), transform 0.12s var(--ease), opacity 0.16s;
 }
 .btn:hover:not(:disabled) {
   border-color: var(--border-strong);
@@ -743,12 +746,12 @@ html, body {
   color: var(--primary-text);
   border-color: transparent;
   font-weight: 560;
-  box-shadow: 0 2px 8px rgba(212, 107, 78, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: none;
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--primary-hover);
   border-color: transparent;
-  box-shadow: 0 4px 14px rgba(212, 107, 78, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  box-shadow: none;
 }
 
 .btn.secondary {
@@ -896,7 +899,12 @@ html, body {
 }
 
 .filter-pill {
-  padding: 5.5px 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.2;
+  padding: 6px 13px;
   border-radius: 8px;
   border: none;
   background: transparent;
@@ -911,7 +919,7 @@ html, body {
   background: var(--elevated);
   color: var(--text);
   font-weight: 560;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  box-shadow: none;
 }
 
 .card-stack { display: flex; flex-direction: column; gap: 14px; }
@@ -1210,6 +1218,11 @@ html, body {
 }
 
 .suggestion-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.2;
   padding: 8.5px 15px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -1578,12 +1591,12 @@ html, body {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  box-shadow: 0 2px 10px rgba(212, 107, 78, 0.28);
-  transition: opacity 0.16s, background 0.16s var(--ease), transform 0.12s var(--ease), box-shadow 0.16s;
+  box-shadow: none;
+  transition: opacity 0.16s, background 0.16s var(--ease), transform 0.12s var(--ease);
 }
 .send-icon-btn:hover:not(:disabled) {
   background: var(--primary-hover);
-  box-shadow: 0 4px 14px rgba(212, 107, 78, 0.36);
+  box-shadow: none;
 }
 .send-icon-btn:active:not(:disabled) { transform: scale(0.93); }
 .send-icon-btn:disabled { opacity: 0.32; cursor: not-allowed; box-shadow: none; }
@@ -1591,7 +1604,7 @@ html, body {
   background: var(--text);
   color: var(--bg);
   opacity: 1 !important;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  box-shadow: none;
 }
 
 /* Right IDE Workspace Explorer & Code Editor */
@@ -1916,10 +1929,15 @@ html, body {
   background: rgba(0, 0, 0, 0.18);
 }
 .modal-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.2;
   border: none;
   background: transparent;
   color: var(--muted);
-  padding: 7px;
+  padding: 7.5px;
   border-radius: 7px;
   font-size: 12.5px;
   font-weight: 500;
@@ -1930,7 +1948,7 @@ html, body {
   background: var(--elevated);
   color: var(--text);
   font-weight: 560;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  box-shadow: none;
 }
 
 .modal-body { padding: 18px 22px 22px; display: flex; flex-direction: column; gap: 14px; }

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-01
+
+### UI Polish
+- **Button Glow Removal & Centered Button Text** (`swarm_lm/ui/static/style.css`):
+  - Removed accent glow `box-shadow` from primary buttons (`.btn.primary`), send button (`.send-icon-btn`), filter pills, and modal tabs for a cleaner flat tactile look.
+  - Centered button labels vertically and horizontally (`inline-flex`, `align-items: center`, `justify-content: center`, `text-align: center`, `line-height: 1.2`) across `.btn`, `.filter-pill`, `.suggestion-btn`, and `.modal-tab`.
+
 ## [1.1.3] - 2026-12-01
 
 ### UI & Desktop Polish
