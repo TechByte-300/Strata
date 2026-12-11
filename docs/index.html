@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ru" data-type="software">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata — нейросети на домашних компьютерах</title>
+<meta name="description" content="Объедините память домашних компьютеров в P2P-сети и запускайте языковые модели вместе. Strata с открытым кодом, десктопным клиентом и локальным API.">
+<meta name="page-type" content="software"><meta name="site-kind" content="software">
+<meta name="theme-color" content="#11100f">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#f6f2e9;--orange:#ff6941;--line:#ffffff24;--dim:#b7b2ac;color-scheme:dark;scroll-behavior:smooth}
+body{margin:0;background:#11100f;color:var(--ink);font:16px/1.5 "Segoe UI",Arial,sans-serif}
+a,button{color:inherit;text-decoration:none;cursor:pointer;transition:.22s ease}
+button{background:none;border:none;padding:0;font:inherit}
+:focus-visible{outline:2px solid var(--orange);outline-offset:5px}
+.wrap{width:min(87%,1500px);margin:auto}
+header,nav,.row,.brand,.btn,.bar,footer,.tabs{display:flex;align-items:center}
+header,footer,.bar{justify-content:space-between}
+header{height:96px;border-bottom:1px solid var(--line);position:relative;z-index:3}
+.brand{font:600 26px Arial;letter-spacing:-1.3px;gap:14px}
+nav{gap:3vw;font-size:15px;color:#d4d0ca}
+nav a,footer a{padding:12px 0}
+nav a:hover,footer a:hover,.text:hover{color:var(--orange)}
+.btn{gap:12px;justify-content:center;min-height:56px;padding:0 25px;border:1px solid #ffffff40;border-radius:10px;font-weight:600}
+.btn:hover,.round:hover{background:#ffffff12;transform:translateY(-2px);border-color:#ffffff75}
+.btn:active,button:active{transform:scale(.97)}
+.primary{background:var(--orange);border-color:transparent;color:#150f0b}
+.primary:hover{background:#ff825f}
+.git{min-height:44px;font:500 15px Arial;padding:0 16px;gap:10px}
+#menu{display:none}
+.hero{min-height:100svh;display:flex;flex-direction:column;position:relative;overflow:hidden;background:radial-gradient(ellipse at 75% 48%,#231a16,transparent 51%)}
+main{flex:1;display:flex;align-items:center;position:relative;min-height:580px}
+.intro{position:relative;z-index:1;pointer-events:none;width:50%}
+.intro a{pointer-events:auto}
+.mono,small{font:12px/1.5 Consolas,monospace;text-transform:uppercase;letter-spacing:1.55px}
+.mono{color:var(--orange);display:flex;align-items:center;gap:12px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--orange);box-shadow:0 0 11px #ff6024}
+h1,h2,h3,p{margin:0}
+h1{font:500 clamp(110px,11.8vw,210px)/1 Arial;letter-spacing:-.058em;margin:19px 0 24px -.046em}
+em{color:var(--orange);font-style:normal}
+.intro p{font-size:clamp(20px,1.7vw,30px);letter-spacing:-.032em;line-height:1.42;max-width:22em;color:#d2cec7;text-wrap:pretty}
+.row{gap:14px;margin-top:40px}
+canvas{position:absolute;width:66%;height:100%;right:-7%;top:0;touch-action:pan-y}
+.bar{height:90px;border-top:1px solid var(--line);color:var(--dim);position:relative}
+.bar a,.controls{display:flex;align-items:center;gap:15px}
+.round{border-radius:100%;width:44px;height:44px;border:1px solid #ffffff38;display:grid;place-items:center}
+.bar a:hover svg{transform:translateY(4px)}
+svg{transition:.25s}
+section{min-height:100svh;display:flex;justify-content:center;flex-direction:column;padding:90px 0;gap:48px;border-bottom:1px solid var(--line)}
+h2{font-weight:500;line-height:1.06;font-size:clamp(40px,5vw,86px);letter-spacing:-.055em;max-width:19em;text-wrap:balance}
+#network h2 span{color:#918d87;transition:color .3s}
+#network h2 .lit{color:var(--ink)}
+#network h2 .lit:last-child{color:var(--orange)}
+details{border-top:1px solid var(--line);padding:20px 0}
+summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:4vw;font-size:clamp(20px,2vw,34px);letter-spacing:-.035em}
+summary::-webkit-details-marker{display:none}
+summary:after{content:'+';margin-left:auto;color:var(--orange)}
+details[open] summary:after{content:'−'}
+summary small{color:var(--orange);width:22px}
+details p,.desc{color:var(--dim);font-size:19px;max-width:680px}
+details p{margin:18px 0 8px calc(4vw + 22px)}
+.split{display:grid;grid-template-columns:42% 52%;justify-content:space-between;align-items:center}
+.desc{overflow-wrap:anywhere;margin:25px 0 32px}
+.terminal{min-width:0;background:#191816;border:1px solid #ffffff26;border-radius:16px;overflow:hidden}
+.tabs{gap:20px;padding:0 24px;border-bottom:1px solid var(--line)}
+.tabs button{padding:20px 0;color:var(--dim);border-bottom:2px solid transparent}
+.tabs button[aria-pressed=true]{color:var(--orange);border-color:currentColor}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;padding:24px;margin:0;font-size:15px;user-select:all;min-height:210px}
+.terminal .btn{margin:0 24px 24px;font-size:14px;min-height:46px}
+footer{padding:34px 0;color:var(--dim);gap:20px;flex-wrap:wrap}
+footer span{margin-right:auto}
+@media(min-width:901px) and (prefers-reduced-motion:no-preference){
+[data-enter]>*{animation:enter .72s cubic-bezier(.15,.75,.22,1) backwards}
+[data-enter]>:nth-child(2){animation-delay:.09s}
+[data-enter]>:nth-child(3){animation-delay:.18s}
+[data-enter]>:nth-child(4){animation-delay:.27s}
+@keyframes enter{from{opacity:0;transform:translateY(20px)}}}
+@media(max-width:1050px){.row .btn{padding:0 15px;font-size:15px}.intro{width:52%}}
+@media(max-width:900px){
+header{height:74px}.brand{font-size:23px}.brand svg{width:32px}
+nav{display:none;position:absolute;top:100%;width:100%;background:#191816;border:1px solid var(--line);padding:22px;border-radius:12px}
+nav.open{display:grid}#menu{display:block;width:44px;height:44px;font-size:24px;margin-left:10px}.git{margin-left:auto}
+main{flex-direction:column;justify-content:center;padding-top:44px}
+.intro{width:100%}h1{font-size:clamp(82px,20vw,132px);margin:14px 0 16px}
+.intro p{font-size:clamp(18px,3vw,24px)}
+canvas{position:static;width:114%;height:clamp(310px,43svh,560px)}
+.row{margin-top:24px;gap:10px}.row .btn{min-height:50px}
+.bar{height:72px}.bar small{font-size:10px;letter-spacing:1px}.split{display:block}.terminal{margin-top:40px}
+section{padding:64px 0;gap:32px}
+}
+@media(max-width:540px){
+.wrap{width:89%}.git{padding:0 11px;font-size:14px}.git svg:last-child{display:none}
+.row .btn{font-size:14px;padding:0 10px;gap:7px;flex:1;white-space:nowrap}
+.mono{font-size:11px}.bar a small{display:none}
+.tabs{gap:14px;padding:0 14px;font-size:14px}pre{padding:16px;font-size:13px}
+footer{font-size:14px;gap:14px}footer span{width:100%}
+}
+@media(max-width:375px){.row{flex-direction:column;align-items:stretch}.tabs{gap:10px;font-size:13px}}
+@media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}*{transition:none!important}}
+</style></head>
+<body>
+<div class="hero" id="top"><div class="wrap" style="margin-block:0;display:flex;flex-direction:column;flex:1">
+<header>
+<a class="brand" href="#top"><svg viewBox="0 0 120 120" width="38" height="38" aria-hidden="true"><path d="M0 0H44V9H9V19.5H44V48H0V39H35V28.5H0Z" fill="#F3EFE6"/>
+      <path d="M50 0H120V9H71V64H62V9H50Z" fill="#F3EFE6"/>
+      <path d="M77 15H120V43.5H109.5L120 64H110L99.5 43.5H86V64H77Z M86 24H111V34.5H86Z" fill="#E05A3A" fill-rule="evenodd"/>
+      <path d="M11 54H45L56 65V120H47V101.5H9V120H0V65Z M15 63H41L47 69V92.5H9V69Z" fill="#F3EFE6" fill-rule="evenodd"/>
+      <path d="M62 70H120V79H82V120H73V79H62Z" fill="#F3EFE6"/>
+      <path d="M94.5 85H113.5L120 91.5V120H112V110H96V120H88V91.5Z M98 93H110L112 95V102H96V95Z" fill="#E05A3A" fill-rule="evenodd"/>
+    </svg>Strata</a>
+<nav id="links"><a href="#network">Как работает</a><a href="#start">Установка</a><a href="https://github.com/TechByte-300/Strata#readme">Документация ↗</a></nav>
+<a class="btn git" href="https://github.com/TechByte-300/Strata"><svg width="19" height="19" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.23.48-2.7-.94-2.7-.94-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.81.06 1.24.83 1.24.83.71 1.23 1.87.87 2.33.67.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.96 0-.88.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.65 7.65 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.52.56.83 1.27.83 2.15 0 3.08-1.87 3.76-3.66 3.96.29.25.54.74.54 1.49v2.21c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>GitHub <svg width="15" height="15" viewBox="0 0 16 16"><path d="M3 13 13 3M3 3h10v10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></a>
+<button id="menu" aria-label="Меню" aria-expanded="false" aria-controls="links">☰</button>
+</header>
+<main><div class="intro" data-enter>
+<div class="mono"><i class="dot"></i>Open source · v1.1.5</div>
+<h1>Strata<em>.</em></h1>
+<p>Запускайте языковые модели вместе. Strata объединяет память домашних компьютеров в одну P2P-сеть.</p>
+<div class="row"><a class="btn primary" href="#start">Начать работу <span>↗</span></a><a class="btn" href="#network">Как это работает <span>↓</span></a></div>
+</div>
+<canvas aria-label="Анимация слоёв языковой модели, распределённых между узлами сети"></canvas>
+</main>
+<div class="bar"><a href="#network" aria-label="Прокрутить вниз"><svg width="21" height="25" viewBox="0 0 20 24"><path d="M10 1v21m-8-8 8 8 8-8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><small>Прокрутите вниз</small></a>
+<div class="controls"><small>Слои модели</small><button class="round" id="pause" aria-label="Пауза">Ⅱ</button></div></div>
+</div></div>
+<section class="wrap" id="network">
+<div class="mono">01 / Как работает Strata</div>
+<h2>Каждый компьютер берёт на себя часть слоёв одной языковой модели.</h2>
+<div>
+<details open><summary><small>01</small>Память компьютеров</summary><p>Один компьютер загружает начальные слои, другой продолжает вычисления. Каждый участник читает из файла safetensors только свою часть весов. Так в сеть можно добавить компьютер, на котором вся модель не помещается.</p></details>
+<details><summary><small>02</small>Приватность запросов</summary><p>Ваш компьютер разбивает текст на токены и выбирает следующий токен ответа. В режиме Secret Sharing клиент делит данные для линейных вычислений между независимыми узлами. Защита зависит от того, что они не объединят свои доли.</p></details>
+<details><summary><small>03</small>Поиск и замена узлов</summary><p>Участники находят друг друга через трекер или распределённую таблицу DHT. Если компьютер отключается во время генерации, Strata ищет резервный узел с нужными слоями и восстанавливает контекст.</p></details>
+<details><summary><small>04</small>Чаты и локальный API</summary><p>В приложении можно вести чаты, группировать их по проектам и подключаться к нескольким сетям. Для своих программ используйте совместимый с OpenAI метод <code>/v1/chat/completions</code> с потоковой выдачей ответа.</p></details>
+</div></section>
+<section class="wrap" id="start">
+<div class="mono">02 / Быстрый старт</div>
+<div class="split"><div><h2>Запустите Strata</h2><p class="desc">Для запуска из исходников нужны Git, uv и Python 3.12 или 3.13. Демо откроет приложение с тестовой сетью на вашем компьютере без загрузки весов модели.</p><a class="text" href="https://github.com/TechByte-300/Strata/releases">Релизы для Windows ↗</a></div>
+<div class="terminal"><div class="tabs"><button aria-pressed="true">Демо</button><button aria-pressed="false">С моделью</button><button aria-pressed="false">API</button></div>
+<pre id="code"></pre><button class="btn" id="copy" aria-live="polite">Скопировать команды</button></div></div>
+</section>
+<footer class="wrap"><span>Strata · <a href="https://github.com/TechByte-300/Strata/blob/main/LICENSE">MIT License</a></span><a href="https://github.com/TechByte-300/Strata/blob/main/CHANGELOG.md">Изменения ↗</a><a href="https://github.com/TechByte-300/Strata/issues">Задачи ↗</a><a href="#top">Наверх ↑</a></footer>
+<script>
+const $=s=>document.querySelector(s),menu=$('#menu'),links=$('nav');
+function toggle(open){links.classList.toggle('open',open);menu.setAttribute('aria-expanded',open);menu.textContent=open?'×':'☰'}
+menu.onclick=()=>toggle(!links.classList.contains('open'));
+links.onclick=()=>toggle(false);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')toggle(false)});
+const setup='git clone https://github.com/TechByte-300/Strata.git\ncd Strata\nuv sync\nuv run python run_swarm.py --desktop --mode ';
+const samples=[setup+'demo',setup+'real --hf-model HuggingFaceTB/SmolLM2-135M-Instruct --dtype int8','http://127.0.0.1:8080/v1/chat/completions'];
+const desc=$('.desc'),help=[desc.textContent,'Для запуска из исходников нужны Git, uv и Python 3.12 или 3.13. При первом запуске Strata загрузит веса SmolLM2-135M-Instruct с Hugging Face.','После запуска локального кластера отправьте POST-запрос на этот адрес. Для OpenAI SDK укажите базовый URL http://127.0.0.1:8080/v1.'];
+const tabs=document.querySelectorAll('.tabs button'),copy=$('#copy'),code=$('pre');
+let label,timer;
+tabs.forEach((b,i)=>b.onclick=()=>{tabs.forEach(t=>t.setAttribute('aria-pressed',t===b));code.textContent=samples[i];desc.textContent=help[i];copy.textContent=label=i===2?'Скопировать адрес':'Скопировать команды'});
+tabs[0].click();
+copy.onclick=async()=>{try{await navigator.clipboard.writeText(code.textContent);copy.textContent='Скопировано ✓'}catch{const range=document.createRange();range.selectNodeContents(code);getSelection().removeAllRanges();getSelection().addRange(range);copy.textContent='Скопируйте выделенный текст'}clearTimeout(timer);timer=setTimeout(()=>copy.textContent=label,2200)};
+const motion=matchMedia('(prefers-reduced-motion: reduce)'),heading=$('#network h2');
+heading.innerHTML=heading.textContent.split(' ').map(w=>'<span>'+w+'</span>').join(' ');
+function highlight(){const p=motion.matches?1:(innerHeight*.9-heading.getBoundingClientRect().top)/(innerHeight*.48);Array.from(heading.children).forEach((el,i)=>el.classList.toggle('lit',i<p*heading.children.length))}
+addEventListener('scroll',highlight,{passive:true});highlight();
+
+// Pre-render the point clouds so idle motion only composites five surfaces.
+const canvas=$('canvas'),ctx=canvas.getContext('2d'),pause=$('#pause');
+let seed=71;
+function rand(){seed=seed*16807%2147483647;return seed/2147483647}
+function line(c,x,y,u,v,color,width=1){c.beginPath();c.moveTo(x,y);c.lineTo(u,v);c.strokeStyle=color;c.lineWidth=width;c.stroke()}
+function light(c,x,y,r,color){let g=c.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,color);g.addColorStop(1,'#ff440000');c.fillStyle=g;c.fillRect(x-r,y-r,r*2,r*2)}
+function layer(k){
+ const surface=document.createElement('canvas');surface.width=1200;surface.height=640;
+ const c=surface.getContext('2d');c.scale(2,2);c.translate(300,160);
+ const hot=k===2,top=k===0;
+ function point(i,j){
+ let x=(i-j)*134,y=(i+j)*57;
+ let z=(1-i*i)*(1-j*j)*(Math.sin(i*4+j*3+k)*17+Math.cos(j*5-i*2)*12);
+ return [x,y+z]}
+ if(hot)light(c,0,20,155,'#ff4a0070');
+ c.beginPath();c.moveTo(-268,0);c.lineTo(0,-114);c.lineTo(268,0);c.lineTo(0,114);c.closePath();
+ c.fillStyle=hot?'#862607bd':'#171513cd';c.fill();
+ c.strokeStyle=hot?'#ffb184':'#ffcaa68a';c.stroke();
+ for(let side of [-1,1]){
+ for(let l=1;l<=7;l++)line(c,side*268,l,0,114+l,hot?'#ff642596':'#f5996626',.7);
+ for(let l=0;l<=32;l++){let x=l/32*268*side;line(c,x,114-l/32*114,x,121-l/32*114,hot?'#ffd3ab':'#ffd9b386',.65)}
+ }
+ for(let i=0;i<=100;i++)for(let j=0;j<=100;j++){
+ let [x,y]=point(i/50-1,j/50-1),a=rand(),r=.38+rand()*.63;
+ if(i%10===0||j%10===0)r*=1.32;
+ c.fillStyle=hot?(a>.55?'#ffe5bd':'#ff793a'):(a>.8?'#ffd4aa':a>.4?'#de8c5e':'#f3e7d8');
+ c.globalAlpha=(hot?.7:top?.42:.28)+rand()*.48;
+ c.fillRect(x-r/2,y-r/2,r,r);
+ if(a>.996){light(c,x,y,8,'#ff702aaf');c.fillStyle='#fff2d6';c.fillRect(x-1,y-1,2,2)}
+ }
+ c.globalAlpha=1;
+ for(let [x,y] of [[-268,0],[268,0],[0,114],[0,-114]]){light(c,x,y,14,'#ff6926');c.fillStyle='#fff2d9';c.fillRect(x-1.6,y-1.6,3.2,3.2)}
+ return surface
+}
+const layers=Array.from({length:5},(_,k)=>layer(k)),dust=Array.from({length:560},()=>[rand()*760-380,rand()*680-340,rand(),rand()]);
+let time=0,last=0,stopped=motion.matches,visible=true,frame,aim=0,shift=0;
+function draw(){
+ const w=canvas.width,h=canvas.height,s=Math.min(w/710,h/650);
+ ctx.setTransform(s,0,0,s,w/2,h/2);ctx.clearRect(-w/s,-h/s,w/s*2,h/s*2);
+ const gap=74+Math.sin(time*.85)*4+shift*12;
+ ctx.translate(0,Math.sin(time)*5);
+ for(let [x,y,a,b] of dust){ctx.globalAlpha=.16+a*.55;ctx.fillStyle=b>.4?'#ff804a':'#ffe6c0';ctx.fillRect(x,y+Math.sin(time*b)*13,a*1.6,a*1.6)}
+ ctx.globalAlpha=1;
+ for(let x of [-302,302])for(let y of [-248,248]){
+ line(ctx,x-5,y,x+5,y,'#b3a79c90');line(ctx,x,y-5,x,y+5,'#b3a79c90')}
+ ctx.setLineDash([2,5]);
+ for(let x of [-268,0,268])line(ctx,x,-310,x,310,'#f8cb9f50');
+ for(let sign of [-1,1])for(let k of [-2,2])line(ctx,-370,k*gap+sign*43,370,k*gap-sign*271,'#ffbd813b');
+ ctx.setLineDash([]);
+ for(let k=4;k>=0;k--){
+ let y=(k-2)*gap;
+ if(k===2){ctx.globalCompositeOperation='lighter';ctx.globalAlpha=.58;ctx.drawImage(layers[k],-308,y-155,616,328);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over'}
+ ctx.drawImage(layers[k],-300,y-160,600,320);
+ if(k===0)continue;
+ for(let n=0;n<36;n++){
+ let x=dust[n][0]*.68,base=y+114-Math.abs(x)*114/268-3;
+ line(ctx,x,base,x,base-gap,k===2||k===3?'#ff782969':'#ffc39938',.7);
+ let pos=base-((time*.48+dust[n][2])%1)*gap;
+ if(n%3===0){light(ctx,x,pos,9,'#ff6917dc');ctx.fillStyle='#fff0c8';ctx.fillRect(x-1,pos-1,2,2)}
+ }
+ }
+}
+function tick(t){if(stopped||!visible)return;frame=requestAnimationFrame(tick);if(t-last<32)return;time+=Math.min(.06,(t-last)/1000);last=t;shift+=(aim-shift)*.1;draw()}
+function refresh(){cancelAnimationFrame(frame);pause.textContent=stopped?'▶':'Ⅱ';pause.setAttribute('aria-label',stopped?'Включить анимацию':'Пауза');draw();tick(performance.now())}
+pause.onclick=()=>{stopped=!stopped;refresh()};
+canvas.onpointermove=e=>aim=1-Math.abs(e.offsetY/canvas.clientHeight-.5)*2;
+canvas.onpointerleave=()=>aim=0;
+motion.onchange=()=>{stopped=motion.matches;highlight();refresh()};
+new ResizeObserver(()=>{let d=Math.min(2,devicePixelRatio);canvas.width=canvas.clientWidth*d;canvas.height=canvas.clientHeight*d;draw();highlight()}).observe(canvas);
+new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;refresh()}).observe(canvas);
+refresh();
+</script></body></html>
