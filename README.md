@@ -2,6 +2,19 @@
   <img src="assets/banner.svg" alt="Strata — Peer-to-peer LLM inference across home PCs" width="100%" />
 </p>
 
+<p align="center">
+  <a href="#models">Models</a> · <a href="#quick-start">Install</a> · <a href="#hardware">Hardware</a> · <a href="#tools">Tools</a> · <a href="#help">Help</a> · <a href="#support">Support</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/TechByte-300/Strata/releases/latest"><img alt="Download the latest Strata release" src="https://img.shields.io/github/v/release/TechByte-300/Strata?label=download&amp;color=00a98f" /></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-91b51c" /></a>
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="docs/i18n/zh-CN.md">简体中文</a> · <a href="docs/i18n/ja.md">日本語</a> · <a href="docs/i18n/de.md">Deutsch</a> · <a href="docs/i18n/fr.md">Français</a> · <a href="docs/i18n/es.md">Español</a> · <a href="docs/i18n/pt-BR.md">Português</a> · <a href="docs/i18n/pl.md">Polski</a> · <a href="docs/i18n/ru.md">Русский</a>
+</p>
+
 # Strata
 
 **Decentralized P2P distributed LLM inference for home PCs — BitTorrent-style layer sharding, local-edge privacy, onion routing, and zero-server discovery.**
@@ -46,7 +59,7 @@ flowchart LR
 ## Quick Start
 
 ### Requirements
-- Python `3.12+` (`uv` or `pip`)
+- Python `3.12` or `3.13` (`uv` or `pip`)
 - Windows / Linux / macOS
 
 ### 1. Install dependencies
@@ -98,6 +111,30 @@ http://127.0.0.1:8080/v1/chat/completions
 ```
 
 ---
+
+## Models
+
+Start with [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) or [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). The [launch examples](#quick-start) use INT8 weights. Demo mode simulates a cluster without downloading a model.
+
+## Hardware
+
+Each peer needs enough RAM or VRAM for its assigned layers and runtime buffers. Memory use also depends on context length and precision. NVIDIA GPUs with INT8 Tensor Cores can accelerate supported operations. See the [roadmap](#roadmap) for planned AMD backends.
+
+## Tools
+
+- **Desktop** — launch with `--desktop` to manage chats, projects and network connections.
+- **Local API** — point your OpenAI-compatible client at `http://127.0.0.1:8080/v1` for chat completions.
+- **Diagnostics** — [run the test suite](#running-tests) to check a local installation.
+
+## Help
+
+If startup fails, check your Python version with `uv run python --version` and try demo mode first. If the demo works but a model fails, check the model ID, available memory and network access.
+
+For bugs, [open an issue](https://github.com/TechByte-300/Strata/issues/new) with your OS, Python version, launch command and a redacted error message. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## Support
+
+Star the repository, [test a release](https://github.com/TechByte-300/Strata/releases/latest) or [contribute a fix](https://github.com/TechByte-300/Strata/pulls). Translation improvements are welcome in [docs/i18n](docs/i18n).
 
 ## Running Tests
 
